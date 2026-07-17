@@ -5,7 +5,7 @@ generator = "1.1.12"
 
 [root_dependencies]
 "言库" = "言库@1.0.0#52875d5e81f8-66de54972fc3e521"
-"言库象城" = "言库象城@0.1.0#e526f172db95-fbe7ef282a7ebcbb"
+"言库象城" = "言库象城@0.1.0#e526f172db95-4705a28db9ca9073"
 
 [root_dev_dependencies]
 
@@ -29,11 +29,11 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库象城@0.1.0#e526f172db95-fbe7ef282a7ebcbb"
+id = "言库象城@0.1.0#e526f172db95-4705a28db9ca9073"
 name = "言库象城"
 version = "0.1.0"
 source = "path:../.."
-checksum = "fbe7ef282a7ebcbb82c825810e4cda0db8e05751d63bd0aab0df5166a3b37540"
+checksum = "4705a28db9ca9073c0e586f57c0cdc4a5d69f9cb7ec61c7a37d8315d11594369"
 entry = "src/言库象城.yx"
 target = "aarch64-apple-darwin"
 minimum_yanxu = ">=1.1.12"
@@ -48,8 +48,8 @@ minimum_yanxu = ">=1.1.12"
 abi = 2
 target = "aarch64-apple-darwin"
 path = "dist/aarch64-apple-darwin/libyanxu_postgres_native.dylib"
-checksum = "ac3049c319c3269cf5e90b4f84b9a85a770238e23d9251c42c39bee6c4925712"
-size = 4154656
+checksum = "0ee8b17ec28ae50661881210952a177b5ae9f8ae621abb0e38fe84b33a367d4f"
+size = 4149120
 
 [[package]]
 id = "言录@1.0.0#4aa44851d793-c54abeddd65b8ba4"

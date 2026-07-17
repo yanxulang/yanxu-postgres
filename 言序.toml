@@ -31,5 +31,30 @@ ABI = 2
 
 [原生.macos.arm64]
 文件 = "dist/aarch64-apple-darwin/libyanxu_postgres_native.dylib"
-校验和 = "ac3049c319c3269cf5e90b4f84b9a85a770238e23d9251c42c39bee6c4925712"
-大小 = 4154656
+校验和 = "0ee8b17ec28ae50661881210952a177b5ae9f8ae621abb0e38fe84b33a367d4f"
+大小 = 4149120
+
+[原生.macos.x86_64]
+文件 = "dist/x86_64-apple-darwin/libyanxu_postgres_native.dylib"
+校验和 = "68deb6ed6b6d8065769eaf9f57bba4bc04bbc8fba615cf3ba5dd8b66b94f6071"
+大小 = 4481520
+
+[原生.linux.arm64]
+文件 = "dist/aarch64-unknown-linux-gnu/libyanxu_postgres_native.so"
+校验和 = "cb428fb4cb697f64fd11033033f131dbd5e352d16a036435f2e42b91fcc269e3"
+大小 = 3375880
+
+[原生.linux.x86_64]
+文件 = "dist/x86_64-unknown-linux-gnu/libyanxu_postgres_native.so"
+校验和 = "9a82dbf0d09dcc22bbccabfd423862d9deb3b587b7dcf071a01f8ccae6a9ff13"
+大小 = 3789888
+
+[原生.windows.arm64]
+文件 = "dist/aarch64-pc-windows-msvc/yanxu_postgres_native.dll"
+校验和 = "7559384a0299e6440f74e69e2bac18892d1c473e6baf1bf72fd8a6c02a43cc27"
+大小 = 3315712
+
+[原生.windows.x86_64]
+文件 = "dist/x86_64-pc-windows-msvc/yanxu_postgres_native.dll"
+校验和 = "9b990546adbf7417aec4243fd5d2c090c9258eb06c2f2de88bf5ed5293f93146"
+大小 = 3962880
