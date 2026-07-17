@@ -1,0 +1,34 @@
+引「../src/言库象城.yx」为 象城；
+
+引「标准:环境」为 环境；
+
+定 参数列：列<文> 为 环境.参数（）；
+
+若 （（长度（参数列） 小于 1） 或 （长度（参数列） 大于 2）） 则
+    抛 「YANXIANG_EXAMPLE_ARGUMENT：须传入 PostgreSQL 连接地址，可选第二参数为根证书 PEM」；
+终
+
+令 TLS模式：文 为 「禁用」；
+
+令 连接选项：典 为 {「连接超时毫秒」：5000}；
+
+若 （长度（参数列） 等于 2） 则
+    置 TLS模式 为 「验证完整」；
+    置 连接选项【「根证书PEM」】 为 参数列【1】；
+终
+
+定 数据库 为 象城.打开配置（{「地址」：参数列【0】，「TLS」：TLS模式，「应用名」：「yanxu-postgres-example」，「选项」：连接选项}）；
+
+数据库.执行（「CREATE TEMP TABLE yanxu_example_users(id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, profile JSONB NOT NULL)」，【】）；
+
+定 插入 为 数据库.预编译（「INSERT INTO yanxu_example_users(name, profile) VALUES($1, $2) RETURNING id」）；
+
+插入.查询（【「子衿」，{「等级」：10，「标签」：【「言序」，「PostgreSQL」】}】）；
+
+插入.关闭（）；
+
+定 用户 为 数据库.查询（「SELECT id, name, profile FROM yanxu_example_users WHERE name = $1」，【「子衿」】）.首行（）；
+
+言 用户；
+
+数据库.关闭（）；
