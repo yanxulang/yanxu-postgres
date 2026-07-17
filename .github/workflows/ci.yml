@@ -110,7 +110,7 @@ jobs:
           test "$(find tests -type f -name '*.yx' | wc -l)" -eq 3
           test "$(find examples -type f -name '*.yx' | wc -l)" -eq 1
           test "$(find benchmarks -type f -name '*.yx' | wc -l)" -eq 1
-          test "$(find integration -type f -name '主.yx' | wc -l)" -eq 1
+          test "$(find integration -type f -name '主.yx' | wc -l)" -eq 2
           grep -F '言序 = ">=1.1.12"' 言序.toml
           grep -F '修订 = "v1.0.0"' 言序.toml
           grep -F '版 = "^1.0"' 言序.toml
