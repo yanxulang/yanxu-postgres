@@ -24,9 +24,9 @@ cargo fmt --manifest-path <仓库>/Cargo.toml --all -- --check
 cargo clippy --manifest-path <仓库>/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path <仓库>/Cargo.toml --workspace --locked
 yanxu 查 <仓库>/src/言库象城.yx
-yanxu 行 <仓库>/tests/基线.yx
-yanxu 行 <仓库>/tests/路径与能力.yx
-yanxu 行 <仓库>/tests/迁移计划.yx
+yanxu 字节 <仓库>/tests/基线.yx
+yanxu 字节 <仓库>/tests/路径与能力.yx
+yanxu 字节 <仓库>/tests/迁移计划.yx
 ```
 
 真实 PostgreSQL、TLS、消费者、示例和 YXB 验证需使用本地临时服务。不要把命令行中的连接地址复制到提交内容。

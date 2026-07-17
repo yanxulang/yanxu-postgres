@@ -134,7 +134,7 @@ jobs:
             "$yanxu" 格 "$file" | cmp - "$file"
             "$yanxu" 查 "$file"
           done
-          for file in tests/*.yx; do "$yanxu" 行 "$GITHUB_WORKSPACE/$file"; done
+          for file in tests/*.yx; do "$yanxu" 字节 "$GITHUB_WORKSPACE/$file"; done
           "$yanxu" 文 --json src/言库象城.yx "$RUNNER_TEMP/api.json"
           ruby scripts/verify_docs.rb "$RUNNER_TEMP/api.json" .
           npx --yes markdownlint-cli2@0.23.0 --config .markdownlint.json '*.md' 'docs/*.md'
