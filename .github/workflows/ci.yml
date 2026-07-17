@@ -239,7 +239,7 @@ jobs:
       - name: 构建言序工具链与原生单元测试
         run: |
           cargo build --manifest-path .yanxu/runtime/Cargo.toml --locked --release --bin yanxu
-          cargo test --locked --manifest-path Cargo.toml --workspace
+          cargo test --locked --manifest-path Cargo.toml --workspace -- --skip real_postgres_lifecycle_when_configured --skip real_postgres_tls_when_configured
       - name: 当前平台源码与 Release YXB 原生加载
         shell: bash
         run: |
