@@ -12,7 +12,7 @@ jobs:
   quality:
     name: PostgreSQL 18 与稳定版质量门禁
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18
@@ -100,13 +100,15 @@ jobs:
           cargo test --locked --manifest-path Cargo.toml --workspace
       - name: 构建言序 1.1.12
         run: cargo build --manifest-path .yanxu/toolchain/Cargo.toml --locked --release --bin yanxu
-      - name: 清单、权限与文档结构
+      - name: 清单、权限、制品与文档结构
         shell: sh
         run: |
           set -eu
           yanxu="$GITHUB_WORKSPACE/.yanxu/toolchain/target/release/yanxu"
           "$yanxu" 包 .
+          python3 scripts/verify_artifacts.py . "$yanxu"
           for file in README.md LICENSE CHANGELOG.md COMPATIBILITY.md SECURITY.md CONTRIBUTING.md docs/API.md docs/GUIDE.md docs/ARCHITECTURE.md docs/MIGRATION.md docs/PERFORMANCE.md docs/SECURITY_MODEL.md docs/RELEASE_NOTES_1.0.0.md; do test -s "$file"; done
+          test "$(find dist -type f | wc -l)" -eq 6
           test "$(find tests -type f -name '*.yx' | wc -l)" -eq 3
           test "$(find examples -type f -name '*.yx' | wc -l)" -eq 1
           test "$(find benchmarks -type f -name '*.yx' | wc -l)" -eq 1
@@ -122,7 +124,7 @@ jobs:
           grep -F '环境 = []' 言序.toml
           grep -F '进程 = false' 言序.toml
           grep -F '原生扩展 = true' 言序.toml
-      - name: 言序格式、静态检查、规格与文档覆盖
+      - name: 锁文件、格式、静态检查、规格与文档覆盖
         shell: sh
         run: |
           set -eu
@@ -130,7 +132,11 @@ jobs:
           export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
           "$yanxu" 包 更新 .
           "$yanxu" 包 锁 --离线 .
-          find src tests examples benchmarks -type f -name '*.yx' -print | while IFS= read -r file; do
+          for consumer in examples benchmarks integration/原生加载 integration/真实PostgreSQL; do
+            "$yanxu" 包 更新 "$consumer"
+            "$yanxu" 包 锁 --离线 "$consumer"
+          done
+          find src tests examples benchmarks integration -type f -name '*.yx' -print | while IFS= read -r file; do
             "$yanxu" 格 "$file" | cmp - "$file"
             "$yanxu" 查 "$file"
           done
@@ -138,6 +144,48 @@ jobs:
           "$yanxu" 文 --json src/言库象城.yx "$RUNNER_TEMP/api.json"
           ruby scripts/verify_docs.rb "$RUNNER_TEMP/api.json" .
           npx --yes markdownlint-cli2@0.23.0 --config .markdownlint.json '*.md' 'docs/*.md'
+      - name: PostgreSQL 18 明文、TLS 源码与 Release YXB
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          yanxu="$GITHUB_WORKSPACE/.yanxu/toolchain/target/release/yanxu"
+          export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
+          plain_url='postgresql://postgres@127.0.0.1:5432/yanxu_test'
+          tls_url='postgresql://postgres@localhost:5432/yanxu_test'
+          root_pem="$(cat "$RUNNER_TEMP/postgres-tls/ca.crt")"
+
+          "$yanxu" 行 integration/真实PostgreSQL -- "$plain_url"
+          "$yanxu" 行 integration/真实PostgreSQL -- "$tls_url" "$root_pem"
+          "$yanxu" 行 examples -- "$plain_url"
+          "$yanxu" 行 examples -- "$tls_url" "$root_pem"
+          "$yanxu" 行 benchmarks -- "$plain_url" 5
+          "$yanxu" 行 benchmarks -- "$tls_url" 5 "$root_pem"
+
+          "$yanxu" 编 integration/真实PostgreSQL --release -o "$RUNNER_TEMP/real-postgres.yxb"
+          "$yanxu" 编 examples --release -o "$RUNNER_TEMP/example.yxb"
+          "$yanxu" 编 benchmarks --release -o "$RUNNER_TEMP/benchmark.yxb"
+          test -s "$RUNNER_TEMP/real-postgres.yxb"
+          test -s "$RUNNER_TEMP/example.yxb"
+          test -s "$RUNNER_TEMP/benchmark.yxb"
+
+          "$yanxu" 行 "$RUNNER_TEMP/real-postgres.yxb" -- "$plain_url"
+          "$yanxu" 行 "$RUNNER_TEMP/real-postgres.yxb" -- "$tls_url" "$root_pem"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$plain_url"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$tls_url" "$root_pem"
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$plain_url" 5
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$tls_url" 5 "$root_pem"
+
+          object_count="$(docker exec "$POSTGRES_CONTAINER" psql -XAt \
+            -U postgres -d yanxu_test \
+            -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname LIKE 'yanxu_driver_%'")"
+          lock_count="$(docker exec "$POSTGRES_CONTAINER" psql -XAt \
+            -U postgres -d yanxu_test \
+            -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted")"
+          test "$object_count" -eq 0
+          test "$lock_count" -eq 0
+
           unexpected="$(git diff --name-only -- . ':(exclude)言序.lock' ':(exclude,glob)**/言序.lock')"
           test -z "$unexpected"
           test -z "$(git ls-files --others --exclude-standard)"
@@ -172,6 +220,141 @@ jobs:
         run: >-
           cargo test --locked --manifest-path Cargo.toml --workspace
           real_postgres_lifecycle_when_configured
+
+  native-runtime:
+    name: 原生加载 · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: YanXuLang/yanxu
+          path: .yanxu/runtime
+          ref: v1.1.12
+      - name: 构建言序工具链与原生单元测试
+        run: |
+          cargo build --manifest-path .yanxu/runtime/Cargo.toml --locked --release --bin yanxu
+          cargo test --locked --manifest-path Cargo.toml --workspace
+      - name: 当前平台源码与 Release YXB 原生加载
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            yanxu="$GITHUB_WORKSPACE/.yanxu/runtime/target/release/yanxu.exe"
+            YANXU_CACHE="$(cygpath -w "$RUNNER_TEMP/yanxu-cache")"
+            export YANXU_CACHE
+          else
+            yanxu="$GITHUB_WORKSPACE/.yanxu/runtime/target/release/yanxu"
+            export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
+          fi
+          "$yanxu" 版本 --json
+          "$yanxu" 包 更新 .
+          "$yanxu" 包 锁 --离线 .
+          "$yanxu" 包 更新 integration/原生加载
+          "$yanxu" 包 锁 --离线 integration/原生加载
+          "$yanxu" 行 integration/原生加载
+          "$yanxu" 编 integration/原生加载 --release -o "$RUNNER_TEMP/native-smoke.yxb"
+          test -s "$RUNNER_TEMP/native-smoke.yxb"
+          "$yanxu" 行 "$RUNNER_TEMP/native-smoke.yxb"
+          unexpected="$(git diff --name-only -- . ':(exclude)言序.lock' ':(exclude,glob)**/言序.lock')"
+          test -z "$unexpected"
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  cross-build:
+    name: 原生制品 · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            architecture: x86-64
+            machine: Advanced Micro Devices X86-64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            architecture: ARM aarch64
+            machine: AArch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            architecture: x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            architecture: arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: IMAGE_FILE_MACHINE_AMD64
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            machine: IMAGE_FILE_MACHINE_ARM64
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: 安装 Rust 目标
+        run: rustup target add ${{ matrix.target }}
+      - name: 安装 Linux ARM64 交叉编译器
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: 构建 Linux ARM64
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: 构建 Linux x86-64
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: 构建 macOS
+        if: contains(matrix.target, 'apple-darwin')
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: 构建 Windows
+        if: contains(matrix.target, 'windows-msvc')
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: 验证 Linux 构建格式与 ABI 导出
+        if: contains(matrix.target, 'linux-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/${{ matrix.target }}/release/libyanxu_postgres_native.so"
+          published="dist/${{ matrix.target }}/libyanxu_postgres_native.so"
+          for candidate in "$artifact" "$published"; do
+            file "$candidate" | grep -F '${{ matrix.architecture }}'
+            readelf --file-header "$candidate" | grep -F 'Machine:' | grep -F '${{ matrix.machine }}'
+            readelf --dyn-syms --wide "$candidate" | grep -E 'yanxu_native_module_v2$'
+          done
+      - name: 验证 macOS 构建与发布制品
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/${{ matrix.target }}/release/libyanxu_postgres_native.dylib"
+          published="dist/${{ matrix.target }}/libyanxu_postgres_native.dylib"
+          test "$(lipo -archs "$artifact")" = '${{ matrix.architecture }}'
+          nm -gU "$artifact" | grep -E '(_)?yanxu_native_module_v2$'
+          otool -D "$artifact" | tail -n +2 | grep -Fx '@rpath/libyanxu_postgres_native.dylib'
+          test "$(lipo -archs "$published")" = '${{ matrix.architecture }}'
+          nm -gU "$published" | grep -E '(_)?yanxu_native_module_v2$'
+          otool -D "$published" | tail -n +2 | grep -Fx '@rpath/libyanxu_postgres_native.dylib'
+          codesign --verify --verbose=4 "$published"
+      - name: 验证 Windows 构建格式、ABI 导出与静态 CRT
+        if: contains(matrix.target, 'windows-msvc')
+        shell: pwsh
+        run: |
+          $artifact = "target/${{ matrix.target }}/release/yanxu_postgres_native.dll"
+          $published = "dist/${{ matrix.target }}/yanxu_postgres_native.dll"
+          foreach ($candidate in @($artifact, $published)) {
+            $details = (& llvm-readobj --file-headers --coff-exports --coff-imports $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($details -notmatch '${{ matrix.machine }}') { throw 'unexpected PE machine' }
+            if ($details -notmatch 'Name: yanxu_native_module_v2') { throw 'missing ABI v2 export' }
+            if ($details -match '(?i)VCRUNTIME|MSVCP|UCRTBASE') { throw 'dynamic MSVC runtime import found' }
+          }
 
   metadata:
     name: 新增元数据门禁
