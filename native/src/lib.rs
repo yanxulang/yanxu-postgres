@@ -34,6 +34,9 @@ static FUNCTIONS: &[(&[u8], Operation)] = &[
     ("语句信息".as_bytes(), Operation::StatementInformation),
     ("取消".as_bytes(), Operation::Cancel),
     ("探活".as_bytes(), Operation::Ping),
+    ("模式清单".as_bytes(), Operation::Schemas),
+    ("表清单".as_bytes(), Operation::Tables),
+    ("表结构".as_bytes(), Operation::TableStructure),
 ];
 
 static RESOURCE_TYPES: &[&[u8]] = &[backend::CONNECTION_TYPE, backend::STATEMENT_TYPE];

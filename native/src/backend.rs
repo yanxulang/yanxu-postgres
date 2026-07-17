@@ -59,6 +59,9 @@ pub enum Operation {
     StatementInformation = 15,
     Cancel = 16,
     Ping = 17,
+    Schemas = 18,
+    Tables = 19,
+    TableStructure = 20,
 }
 
 impl Operation {
@@ -81,6 +84,9 @@ impl Operation {
             15 => Some(Self::StatementInformation),
             16 => Some(Self::Cancel),
             17 => Some(Self::Ping),
+            18 => Some(Self::Schemas),
+            19 => Some(Self::Tables),
+            20 => Some(Self::TableStructure),
             _ => None,
         }
     }
@@ -298,6 +304,29 @@ pub unsafe fn call(
             require_count(arguments, 1)?;
             let resource = unsafe { connection_resource(arguments, host) }?;
             Ok(Output::Value(ping(resource)))
+        }
+        Operation::Schemas => {
+            require_count(arguments, 1)?;
+            let resource = unsafe { connection_resource(arguments, host) }?;
+            Ok(Output::Value(schema_list(resource)))
+        }
+        Operation::Tables => {
+            require_range(arguments, 1, 2)?;
+            let resource = unsafe { connection_resource(arguments, host) }?;
+            let schema = match arguments.get(1) {
+                None | Some(Data::Nil) => None,
+                Some(value) => Some(text(value)?),
+            };
+            Ok(Output::Value(table_list(resource, schema)))
+        }
+        Operation::TableStructure => {
+            require_count(arguments, 3)?;
+            let resource = unsafe { connection_resource(arguments, host) }?;
+            Ok(Output::Value(table_structure(
+                resource,
+                text(&arguments[1])?,
+                text(&arguments[2])?,
+            )))
         }
     }
 }
@@ -870,6 +899,342 @@ fn ping(resource: &mut ConnectionResource) -> Data {
         ),
         Err(error) => native_failure_response(error),
     }
+}
+
+fn schema_list(resource: &mut ConnectionResource) -> Data {
+    catalog_operation(resource, |client| {
+        let rows = client.query(
+            "SELECT nspname \
+             FROM pg_catalog.pg_namespace \
+             WHERE nspname NOT LIKE 'pg\\_%' ESCAPE '\\' \
+               AND nspname <> 'information_schema' \
+             ORDER BY nspname",
+            &[],
+        )?;
+        Ok(Data::Array(
+            rows.into_iter()
+                .map(|row| {
+                    Data::Map(BTreeMap::from([(
+                        "名称".into(),
+                        Data::String(row.get::<_, String>(0)),
+                    )]))
+                })
+                .collect(),
+        ))
+    })
+}
+
+fn table_list(resource: &mut ConnectionResource, schema: Option<&str>) -> Data {
+    if schema.is_some_and(|value| !valid_catalog_name(value)) {
+        return failure_response("POSTGRES_SCHEMA_NAME");
+    }
+    catalog_operation(resource, |client| {
+        let rows = client.query(
+            "SELECT n.nspname, c.relname, c.relkind::text, \
+                    pg_catalog.obj_description(c.oid, 'pg_class') \
+             FROM pg_catalog.pg_class AS c \
+             JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+               AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\' \
+               AND n.nspname <> 'information_schema' \
+               AND ($1::text IS NULL OR n.nspname = $1) \
+             ORDER BY n.nspname, c.relname",
+            &[&schema],
+        )?;
+        Ok(Data::Array(
+            rows.into_iter()
+                .map(|row| {
+                    let kind: String = row.get(2);
+                    Data::Map(BTreeMap::from([
+                        ("模式".into(), Data::String(row.get(0))),
+                        ("名称".into(), Data::String(row.get(1))),
+                        ("种类".into(), Data::String(relation_kind(&kind).into())),
+                        (
+                            "注释".into(),
+                            row.get::<_, Option<String>>(3)
+                                .map_or(Data::Nil, Data::String),
+                        ),
+                    ]))
+                })
+                .collect(),
+        ))
+    })
+}
+
+fn table_structure(resource: &mut ConnectionResource, schema: &str, table: &str) -> Data {
+    if !valid_catalog_name(schema) || !valid_catalog_name(table) {
+        return failure_response("POSTGRES_TABLE_NAME");
+    }
+    catalog_operation(resource, |client| {
+        let overview = client.query_opt(
+            "SELECT c.relkind::text, pg_catalog.obj_description(c.oid, 'pg_class') \
+             FROM pg_catalog.pg_class AS c \
+             JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')",
+            &[&schema, &table],
+        )?;
+        let Some(overview) = overview else {
+            return Ok(missing_table_structure(schema, table));
+        };
+        let kind: String = overview.get(0);
+        let columns = column_information(client, schema, table)?;
+        let primary_key = primary_key_information(client, schema, table)?;
+        let constraints = constraint_information(client, schema, table)?;
+        let indexes = index_information(client, schema, table)?;
+        let foreign_keys = foreign_key_information(client, schema, table)?;
+        Ok(Data::Map(BTreeMap::from([
+            ("存在".into(), Data::Bool(true)),
+            ("模式".into(), Data::String(schema.to_owned())),
+            ("名称".into(), Data::String(table.to_owned())),
+            ("种类".into(), Data::String(relation_kind(&kind).into())),
+            (
+                "注释".into(),
+                overview
+                    .get::<_, Option<String>>(1)
+                    .map_or(Data::Nil, Data::String),
+            ),
+            ("列".into(), Data::Array(columns)),
+            ("主键".into(), Data::Array(primary_key)),
+            ("约束".into(), Data::Array(constraints)),
+            ("索引".into(), Data::Array(indexes)),
+            ("外键".into(), Data::Array(foreign_keys)),
+        ])))
+    })
+}
+
+fn catalog_operation<F>(resource: &mut ConnectionResource, operation: F) -> Data
+where
+    F: FnOnce(&mut Client) -> Result<Data, NativeFailure>,
+{
+    match run_operation(resource, Some(10_000), operation) {
+        Ok(value) => value,
+        Err(error) => native_failure_response(error),
+    }
+}
+
+fn column_information(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, PgError> {
+    let rows = client.query(
+        "SELECT ordinal_position, column_name, data_type, udt_name, is_nullable, \
+                column_default, is_identity, identity_generation, is_generated, \
+                generation_expression, character_maximum_length, numeric_precision, \
+                numeric_scale, datetime_precision \
+         FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = $2 \
+         ORDER BY ordinal_position",
+        &[&schema, &table],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            Data::Map(BTreeMap::from([
+                (
+                    "序号".into(),
+                    Data::Integer(i64::from(row.get::<_, i32>(0) - 1)),
+                ),
+                ("名称".into(), Data::String(row.get(1))),
+                ("类型".into(), Data::String(row.get(2))),
+                ("数据库类型".into(), Data::String(row.get(3))),
+                ("可空".into(), Data::Bool(row.get::<_, String>(4) == "YES")),
+                (
+                    "默认值".into(),
+                    optional_string_data(row.get::<_, Option<String>>(5)),
+                ),
+                ("自增".into(), Data::Bool(row.get::<_, String>(6) == "YES")),
+                (
+                    "自增策略".into(),
+                    optional_string_data(row.get::<_, Option<String>>(7)),
+                ),
+                (
+                    "生成".into(),
+                    Data::Bool(row.get::<_, String>(8) != "NEVER"),
+                ),
+                (
+                    "生成表达式".into(),
+                    optional_string_data(row.get::<_, Option<String>>(9)),
+                ),
+                (
+                    "最大长度".into(),
+                    optional_i32_data(row.get::<_, Option<i32>>(10)),
+                ),
+                (
+                    "数值精度".into(),
+                    optional_i32_data(row.get::<_, Option<i32>>(11)),
+                ),
+                (
+                    "数值刻度".into(),
+                    optional_i32_data(row.get::<_, Option<i32>>(12)),
+                ),
+                (
+                    "时间精度".into(),
+                    optional_i32_data(row.get::<_, Option<i32>>(13)),
+                ),
+            ]))
+        })
+        .collect())
+}
+
+fn primary_key_information(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, PgError> {
+    let rows = client.query(
+        "SELECT a.attname \
+         FROM pg_catalog.pg_index AS i \
+         JOIN pg_catalog.pg_class AS c ON c.oid = i.indrelid \
+         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+         JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true \
+         JOIN pg_catalog.pg_attribute AS a \
+           ON a.attrelid = c.oid AND a.attnum = k.attnum \
+         WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary \
+         ORDER BY k.ord",
+        &[&schema, &table],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Data::String(row.get::<_, String>(0)))
+        .collect())
+}
+
+fn constraint_information(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, PgError> {
+    let rows = client.query(
+        "SELECT con.conname, con.contype::text, \
+                pg_catalog.pg_get_constraintdef(con.oid, true), con.convalidated \
+         FROM pg_catalog.pg_constraint AS con \
+         JOIN pg_catalog.pg_class AS c ON c.oid = con.conrelid \
+         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2 \
+         ORDER BY con.conname",
+        &[&schema, &table],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let kind: String = row.get(1);
+            Data::Map(BTreeMap::from([
+                ("名称".into(), Data::String(row.get(0))),
+                ("种类".into(), Data::String(constraint_kind(&kind).into())),
+                ("定义".into(), Data::String(row.get(2))),
+                ("已验证".into(), Data::Bool(row.get(3))),
+            ]))
+        })
+        .collect())
+}
+
+fn index_information(client: &mut Client, schema: &str, table: &str) -> Result<Vec<Data>, PgError> {
+    let rows = client.query(
+        "SELECT idx.relname, pg_catalog.pg_get_indexdef(i.indexrelid), \
+                i.indisunique, i.indisprimary, i.indisvalid \
+         FROM pg_catalog.pg_index AS i \
+         JOIN pg_catalog.pg_class AS c ON c.oid = i.indrelid \
+         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid \
+         WHERE n.nspname = $1 AND c.relname = $2 \
+         ORDER BY idx.relname",
+        &[&schema, &table],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            Data::Map(BTreeMap::from([
+                ("名称".into(), Data::String(row.get(0))),
+                ("定义".into(), Data::String(row.get(1))),
+                ("唯一".into(), Data::Bool(row.get(2))),
+                ("主键".into(), Data::Bool(row.get(3))),
+                ("有效".into(), Data::Bool(row.get(4))),
+            ]))
+        })
+        .collect())
+}
+
+fn foreign_key_information(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, PgError> {
+    let rows = client.query(
+        "SELECT con.conname, rn.nspname, rc.relname, \
+                pg_catalog.pg_get_constraintdef(con.oid, true), con.convalidated \
+         FROM pg_catalog.pg_constraint AS con \
+         JOIN pg_catalog.pg_class AS c ON c.oid = con.conrelid \
+         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_class AS rc ON rc.oid = con.confrelid \
+         JOIN pg_catalog.pg_namespace AS rn ON rn.oid = rc.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2 AND con.contype = 'f' \
+         ORDER BY con.conname",
+        &[&schema, &table],
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            Data::Map(BTreeMap::from([
+                ("名称".into(), Data::String(row.get(0))),
+                ("目标模式".into(), Data::String(row.get(1))),
+                ("目标表".into(), Data::String(row.get(2))),
+                ("定义".into(), Data::String(row.get(3))),
+                ("已验证".into(), Data::Bool(row.get(4))),
+            ]))
+        })
+        .collect())
+}
+
+fn missing_table_structure(schema: &str, table: &str) -> Data {
+    Data::Map(BTreeMap::from([
+        ("存在".into(), Data::Bool(false)),
+        ("模式".into(), Data::String(schema.to_owned())),
+        ("名称".into(), Data::String(table.to_owned())),
+        ("种类".into(), Data::Nil),
+        ("注释".into(), Data::Nil),
+        ("列".into(), Data::Array(Vec::new())),
+        ("主键".into(), Data::Array(Vec::new())),
+        ("约束".into(), Data::Array(Vec::new())),
+        ("索引".into(), Data::Array(Vec::new())),
+        ("外键".into(), Data::Array(Vec::new())),
+    ]))
+}
+
+fn relation_kind(kind: &str) -> &'static str {
+    match kind {
+        "r" => "表",
+        "p" => "分区表",
+        "v" => "视图",
+        "m" => "物化视图",
+        "f" => "外部表",
+        _ => "未知",
+    }
+}
+
+fn constraint_kind(kind: &str) -> &'static str {
+    match kind {
+        "p" => "主键",
+        "u" => "唯一",
+        "f" => "外键",
+        "c" => "检查",
+        "x" => "排斥",
+        "t" => "约束触发器",
+        _ => "其他",
+    }
+}
+
+fn optional_string_data(value: Option<String>) -> Data {
+    value.map_or(Data::Nil, Data::String)
+}
+
+fn optional_i32_data(value: Option<i32>) -> Data {
+    value.map_or(Data::Nil, |value| Data::Integer(i64::from(value)))
+}
+
+fn valid_catalog_name(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 512 && !value.as_bytes().contains(&0)
 }
 
 fn send_cancel(token: &CancelToken, settings: &CancelSettings) -> Result<(), &'static str> {
@@ -2061,7 +2426,15 @@ mod tests {
             return;
         };
         let table = format!("yanxu_native_{}", std::process::id());
+        let enum_name = format!("yanxu_state_{}", std::process::id());
         let quoted = quote_identifier(&table, "TEST").unwrap();
+        let quoted_enum = quote_identifier(&enum_name, "TEST").unwrap();
+        assert_success(&execute_sql(
+            &mut resource,
+            &format!("CREATE TYPE {quoted_enum} AS ENUM ('normal', 'paused')"),
+            &[],
+            None,
+        ));
         let create = format!(
             "CREATE TABLE {quoted}(\
              id BIGSERIAL PRIMARY KEY,\
@@ -2070,7 +2443,10 @@ mod tests {
              tags INT4[] NOT NULL DEFAULT '{{}}',\
              uid UUID,\
              amount NUMERIC,\
-             moment TIMESTAMPTZ)"
+             moment TIMESTAMPTZ,\
+             state {quoted_enum} NOT NULL DEFAULT 'normal',\
+             state_history {quoted_enum}[] NOT NULL DEFAULT '{{}}',\
+             parent_id BIGINT REFERENCES {quoted}(id))"
         );
         assert_success(&execute_sql(&mut resource, &create, &[], None));
 
@@ -2078,8 +2454,8 @@ mod tests {
         profile.insert("等级".into(), Data::Integer(10));
         profile.insert("启用".into(), Data::Bool(true));
         let insert = format!(
-            "INSERT INTO {quoted}(name, profile, tags, uid, amount, moment) \
-             VALUES($1, $2, $3, $4, $5, $6) RETURNING id"
+            "INSERT INTO {quoted}(name, profile, tags, uid, amount, moment, state, state_history) \
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id"
         );
         let inserted = query_sql(
             &mut resource,
@@ -2091,13 +2467,19 @@ mod tests {
                 Data::String("018f0d56-7b15-7c2a-9b31-4ed69f951234".into()),
                 Data::String("123.4500".into()),
                 Data::String("2026-07-17T01:02:03+00:00".into()),
+                Data::String("normal".into()),
+                Data::Array(vec![
+                    Data::String("normal".into()),
+                    Data::String("paused".into()),
+                ]),
             ],
             None,
         );
         assert_success(&inserted);
 
         let select = format!(
-            "SELECT name, profile, tags, uid, amount, moment FROM {quoted} WHERE name = $1"
+            "SELECT name, profile, tags, uid, amount, moment, state, state_history \
+             FROM {quoted} WHERE name = $1"
         );
         let statement = resource.client.as_mut().unwrap().prepare(&select).unwrap();
         let prepared = StatementResource {
@@ -2129,6 +2511,49 @@ mod tests {
             ]))
         );
         assert_eq!(row.get("amount"), Some(&Data::String("123.4500".into())));
+        assert_eq!(row.get("state"), Some(&Data::String("normal".into())));
+        assert_eq!(
+            row.get("state_history"),
+            Some(&Data::Array(vec![
+                Data::String("normal".into()),
+                Data::String("paused".into()),
+            ]))
+        );
+
+        let schemas = schema_list(&mut resource).as_array().unwrap().to_vec();
+        assert!(schemas.iter().any(|schema| {
+            schema.as_map().and_then(|schema| schema.get("名称"))
+                == Some(&Data::String("public".into()))
+        }));
+        let tables = table_list(&mut resource, Some("public"))
+            .as_array()
+            .unwrap()
+            .to_vec();
+        assert!(tables.iter().any(|item| {
+            item.as_map().and_then(|item| item.get("名称")) == Some(&Data::String(table.clone()))
+        }));
+        let structure = table_structure(&mut resource, "public", &table);
+        let structure = structure.as_map().unwrap();
+        assert_eq!(structure.get("存在"), Some(&Data::Bool(true)));
+        assert_eq!(
+            structure.get("主键").unwrap().as_array().unwrap(),
+            &[Data::String("id".into())]
+        );
+        assert_eq!(structure.get("列").unwrap().as_array().unwrap().len(), 10);
+        assert!(structure.get("索引").unwrap().as_array().unwrap().len() >= 2);
+        assert_eq!(structure.get("外键").unwrap().as_array().unwrap().len(), 1);
+        let hostile = table_structure(&mut resource, "public", "missing' OR true --");
+        assert_eq!(
+            hostile.as_map().unwrap().get("存在"),
+            Some(&Data::Bool(false))
+        );
+        assert_eq!(
+            table_structure(&mut resource, "public", &table)
+                .as_map()
+                .unwrap()
+                .get("存在"),
+            Some(&Data::Bool(true))
+        );
 
         let duplicate = format!("INSERT INTO {quoted}(name) VALUES($1)");
         let failed = execute_sql(
@@ -2222,6 +2647,19 @@ mod tests {
         assert_success(&execute_sql(
             &mut resource,
             &format!("DROP TABLE {quoted}"),
+            &[],
+            None,
+        ));
+        assert_eq!(
+            table_structure(&mut resource, "public", &table)
+                .as_map()
+                .unwrap()
+                .get("存在"),
+            Some(&Data::Bool(false))
+        );
+        assert_success(&execute_sql(
+            &mut resource,
+            &format!("DROP TYPE {quoted_enum}"),
             &[],
             None,
         ));
