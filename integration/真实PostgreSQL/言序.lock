@@ -5,7 +5,7 @@ generator = "1.1.12"
 
 [root_dependencies]
 "言库" = "言库@1.0.0#52875d5e81f8-66de54972fc3e521"
-"言库象城" = "言库象城@0.1.0#e526f172db95-b07b880f74eeb5a1"
+"言库象城" = "言库象城@0.1.0#e526f172db95-bbb9e62b6bbb6786"
 
 [root_dev_dependencies]
 
@@ -29,11 +29,11 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库象城@0.1.0#e526f172db95-b07b880f74eeb5a1"
+id = "言库象城@0.1.0#e526f172db95-bbb9e62b6bbb6786"
 name = "言库象城"
 version = "0.1.0"
 source = "path:../.."
-checksum = "b07b880f74eeb5a11f5e30a6087c1838943262e3e7974c693623cb537b2f9a1f"
+checksum = "bbb9e62b6bbb6786cbab1d3cc146dfda869af98195fb6ad652d592a398cb4d6a"
 entry = "src/言库象城.yx"
 target = "aarch64-apple-darwin"
 minimum_yanxu = ">=1.1.12"
