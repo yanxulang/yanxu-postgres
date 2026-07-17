@@ -1,0 +1,53 @@
+引「../src/言库象城.yx」为 象城；
+
+引「标准:测试」为 测试；
+
+引「标准:文字」为 文字；
+
+定 迁移甲 为 象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY)」，「DROP TABLE users」）；
+
+定 迁移乙 为 象城.迁移（2，「增加姓名」，「ALTER TABLE users ADD COLUMN name TEXT」，「ALTER TABLE users DROP COLUMN name」）；
+
+测试.相等（长度（迁移甲.校验和），64）；
+
+测试.相等（迁移甲.校验和，象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY)」，「DROP TABLE users」）.校验和）；
+
+测试.断言（（迁移甲.校验和 不等于 象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY, name TEXT)」，「DROP TABLE users」）.校验和），「迁移 SQL 变化必须改变校验和」）；
+
+测试.断言（迁移甲.是否可逆（），「有降级 SQL 的迁移必须可逆」）；
+
+定 计划：列 为 象城.迁移计划（【迁移甲，迁移乙】，【1】）；
+
+测试.相等（长度（计划），1）；
+
+测试.相等（计划【0】.版本号，2）；
+
+令 版本错误：文 为 「」；
+
+试 则
+    象城.迁移（1.5，「小数版本」，「SELECT 1」，「」）；
+救 所误 则
+    置 版本错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（版本错误，「YANXIANG_MIGRATION_VERSION」），「迁移版本必须是安全整数」）；
+
+令 顺序错误：文 为 「」；
+
+试 则
+    象城.迁移计划（【迁移乙，迁移甲】，【】）；
+救 所误 则
+    置 顺序错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（顺序错误，「YANXIANG_MIGRATION_ORDER」），「迁移定义必须严格递增」）；
+
+令 历史错误：文 为 「」；
+
+试 则
+    象城.迁移计划（【迁移甲，迁移乙】，【2】）；
+救 所误 则
+    置 历史错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（历史错误，「YANXIANG_MIGRATION_HISTORY」），「已应用迁移必须是本地定义的严格前缀」）；
