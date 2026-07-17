@@ -1,7 +1,7 @@
 [包]
 格式 = 2
 名称 = "言库象城"
-版本 = "0.1.0"
+版本 = "1.0.0"
 言序 = ">=1.1.12"
 入口 = "src/言库象城.yx"
 说明 = "言序 PostgreSQL 数据库驱动"
@@ -13,15 +13,48 @@
 
 [权限]
 文件 = []
-网络 = []
+网络 = ["*"]
 TCP监听 = []
 UDP绑定 = []
 环境 = []
 进程 = false
-原生扩展 = false
+原生扩展 = true
 
 [导出]
 默认 = "src/言库象城.yx"
 
 [构建]
 目标 = "字节码"
+
+[原生]
+ABI = 2
+
+[原生.macos.arm64]
+文件 = "dist/aarch64-apple-darwin/libyanxu_postgres_native.dylib"
+校验和 = "ae97c9662fed2504552a9aa1992eb2f2f246e2ae1a45ecec9f5ed4fa22340bc7"
+大小 = 4149104
+
+[原生.macos.x86_64]
+文件 = "dist/x86_64-apple-darwin/libyanxu_postgres_native.dylib"
+校验和 = "23da139818d4e86a8828db2222e80082686d0790169713ac95666ea59d86bbfe"
+大小 = 4480768
+
+[原生.linux.arm64]
+文件 = "dist/aarch64-unknown-linux-gnu/libyanxu_postgres_native.so"
+校验和 = "7fa634f2d0ec955d2721978ae3f5ee67989e1ffe54c33c3097b7df8a508f3eae"
+大小 = 3375880
+
+[原生.linux.x86_64]
+文件 = "dist/x86_64-unknown-linux-gnu/libyanxu_postgres_native.so"
+校验和 = "8280be1d88b6dabc093524199d1a3cb63355007d718c4b6686496a950ebdaed0"
+大小 = 3789824
+
+[原生.windows.arm64]
+文件 = "dist/aarch64-pc-windows-msvc/yanxu_postgres_native.dll"
+校验和 = "899e4fb63abb6d836ec0de959f2a58c19c6160234ed70db9fe40b207846755f2"
+大小 = 3302912
+
+[原生.windows.x86_64]
+文件 = "dist/x86_64-pc-windows-msvc/yanxu_postgres_native.dll"
+校验和 = "67f0f0c7025ab5c13e251ff7c3379d0f37f99bbe96403d9ac3ffcf99f5834815"
+大小 = 3962880

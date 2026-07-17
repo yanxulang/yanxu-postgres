@@ -1,0 +1,236 @@
+引「包:言库象城」为 象城；
+
+引「包:言库」为 言库；
+
+引「标准:测试」为 测试；
+
+引「标准:环境」为 环境；
+
+引「标准:文字」为 文字；
+
+定 参数列：列<文> 为 环境.参数（）；
+
+若 （（长度（参数列） 小于 1） 或 （长度（参数列） 大于 2）） 则
+    抛 「YANXIANG_INTEGRATION_ARGUMENT：须传入 PostgreSQL 连接地址，可选第二参数为根证书 PEM」；
+终
+
+令 TLS模式：文 为 「禁用」；
+
+令 连接选项：典 为 {「连接超时毫秒」：5000}；
+
+若 （长度（参数列） 等于 2） 则
+    置 TLS模式 为 「验证完整」；
+    置 连接选项【「根证书PEM」】 为 参数列【1】；
+终
+
+定 连接配置：典 为 {「地址」：参数列【0】，「TLS」：TLS模式，「应用名」：「yanxu-postgres-integration」，「选项」：连接选项}；
+
+定 数据库 为 象城.打开配置（连接配置）；
+
+测试.断言（数据库.健康（），「PostgreSQL 连接应通过探活」）；
+
+测试.断言（文字.始于（数据库.信息（）【「PostgreSQL版本」】，「18.」），「集成服务须为 PostgreSQL 18」）；
+
+测试.相等（数据库.信息（）【「TLS模式」】，TLS模式）；
+
+定 锁事务 为 数据库.开始事务（）；
+
+锁事务.查询（「SELECT pg_advisory_xact_lock($1) AS lock_result」，【象城.默认迁移锁编号】）；
+
+定 锁同伴 为 数据库.重开（）；
+
+测试.断言（非 锁同伴.查询（「SELECT pg_try_advisory_xact_lock($1) AS acquired」，【象城.默认迁移锁编号】）.标量（），「持有迁移锁时第二连接不得取得同一锁」）；
+
+锁事务.回滚（）；
+
+测试.断言（锁同伴.查询（「SELECT pg_try_advisory_xact_lock($1) AS acquired」，【象城.默认迁移锁编号】）.标量（），「事务回滚后迁移锁必须释放」）；
+
+锁同伴.关闭（）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_migration_target」，【】）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_migrations」，【】）；
+
+定 迁移甲 为 象城.迁移（1，「创建迁移目标」，「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY)」，「DROP TABLE yanxu_driver_migration_target」）；
+
+定 迁移乙 为 象城.迁移（2，「增加迁移姓名」，「ALTER TABLE yanxu_driver_migration_target ADD COLUMN name TEXT」，「ALTER TABLE yanxu_driver_migration_target DROP COLUMN name」）；
+
+定 各迁移：列 为 【迁移甲，迁移乙】；
+
+定 迁移器 为 象城.迁移器（数据库，「public」，「yanxu_driver_migrations」，象城.默认迁移锁编号）；
+
+测试.相等（长度（迁移器.干运行升级（各迁移）），2）；
+
+测试.相等（长度（迁移器.升级（各迁移）），2）；
+
+测试.相等（迁移器.检查（各迁移）【「已应用数」】，2）；
+
+测试.相等（长度（数据库.公共表结构（「yanxu_driver_migration_target」）【「列」】），2）；
+
+测试.相等（长度（迁移器.升级（各迁移）），0）；
+
+令 漂移错误：文 为 「」；
+
+试 则
+    迁移器.检查（【象城.迁移（1，「创建迁移目标」，「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY, changed TEXT)」，「DROP TABLE yanxu_driver_migration_target」），迁移乙】）；
+救 所误 则
+    置 漂移错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（漂移错误，「YANXIANG_MIGRATION_CHECKSUM」），「已应用迁移漂移必须被拒绝」）；
+
+测试.相等（长度（迁移器.干运行回退（各迁移，1）），1）；
+
+测试.相等（长度（迁移器.回退（各迁移，1）），1）；
+
+测试.相等（长度（数据库.公共表结构（「yanxu_driver_migration_target」）【「列」】），1）；
+
+测试.相等（长度（迁移器.升级（各迁移）），1）；
+
+测试.相等（长度（迁移器.干运行回退到（各迁移，0）），2）；
+
+测试.相等（长度（迁移器.回退到（各迁移，0）），2）；
+
+测试.断言（非 数据库.公共表结构（「yanxu_driver_migration_target」）【「存在」】，「回退到版本 0 必须删除迁移目标」）；
+
+测试.相等（长度（迁移器.已应用（）），0）；
+
+令 失败详情：典 为 {}；
+
+试 则
+    迁移器.升级（【迁移甲，象城.迁移（2，「故意失败」，「ALTER TABLE yanxu_missing_migration_table ADD COLUMN value TEXT」，「」）】）；
+救 所误 则
+    置 失败详情 为 言库.错误详情（所误）；
+终
+
+测试.相等（失败详情【「代码」】，「YANKU_TABLE_NOT_FOUND」）；
+
+测试.断言（非 数据库.公共表结构（「yanxu_driver_migration_target」）【「存在」】，「失败迁移必须回滚此前 DDL」）；
+
+测试.相等（长度（迁移器.已应用（）），0）；
+
+数据库.执行（「DROP TABLE yanxu_driver_migrations」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY)」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_migrations(version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at BIGINT NOT NULL)」，【】）；
+
+数据库.执行（「INSERT INTO yanxu_driver_migrations(version, name, applied_at) VALUES($1, $2, $3)」，【1，「创建迁移目标」，1】）；
+
+令 旧迁移错误：文 为 「」；
+
+试 则
+    迁移器.检查（【迁移甲】）；
+救 所误 则
+    置 旧迁移错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（旧迁移错误，「YANXIANG_MIGRATION_LEGACY」），「旧登记必须显式采用校验和」）；
+
+测试.相等（迁移器.采用旧校验和（【迁移甲】），1）；
+
+测试.相等（迁移器.检查（【迁移甲】）【「已应用数」】，1）；
+
+测试.相等（长度（迁移器.回退到（【迁移甲】，0）），1）；
+
+数据库.执行（「DROP TABLE yanxu_driver_migrations」，【】）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_integration」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_integration(id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, profile JSONB NOT NULL, tags INT4[] NOT NULL DEFAULT '{}')」，【】）；
+
+定 插入 为 数据库.预编译（「INSERT INTO yanxu_driver_integration(name, profile, tags) VALUES($1, $2, $3)」）；
+
+测试.相等（插入.参数数（），3）；
+
+插入.执行（【「子衿」，{「等级」：10，「标签」：【「稳定」，「数据库」】}，【1，2，3】】）；
+
+插入.绑定（【「蒹葭」，{「等级」：20，「标签」：【「事务」】}，【4，5】】）.执行（）；
+
+插入.执行（【「标量」，42，【】】）；
+
+插入.关闭（）；
+
+测试.相等（数据库.查询（「SELECT profile FROM yanxu_driver_integration WHERE name = $1」，【「标量」】）.标量（），42）；
+
+令 唯一错误：典 为 {}；
+
+试 则
+    数据库.执行（「INSERT INTO yanxu_driver_integration(name, profile, tags) VALUES($1, $2, $3)」，【「子衿」，{}，【】】）；
+救 所误 则
+    置 唯一错误 为 言库.错误详情（所误）；
+终
+
+测试.相等（唯一错误【「代码」】，「YANKU_UNIQUE」）；
+
+定 等级条件 为 数据库.言据路径（「profile」，【「等级」】）.等值（10）；
+
+测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_integration WHERE 」 加 等级条件.SQL），等级条件.参数（））.标量（），1）；
+
+定 标签条件 为 数据库.言据路径（「profile」，【「标签」】）.列包含（【「数据库」】）；
+
+测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_integration WHERE 」 加 标签条件.SQL），标签条件.参数（））.标量（），1）；
+
+定 结构：典 为 数据库.公共表结构（「yanxu_driver_integration」）；
+
+测试.断言（结构【「存在」】，「schema 反射应找到集成表」）；
+
+测试.相等（长度（结构【「列」】），4）；
+
+测试.相等（结构【「主键」】【0】，「id」）；
+
+法 托管写入（事务） 则
+    事务.执行（「INSERT INTO yanxu_driver_integration(name, profile, tags) VALUES($1, $2, $3)」，【「青青」，{「等级」：30}，【6】】）；
+    定 保存点 为 事务.保存点（）；
+    保存点.执行（「INSERT INTO yanxu_driver_integration(name, profile, tags) VALUES($1, $2, $3)」，【「回滚项」，{「等级」：40}，【7】】）；
+    保存点.回滚（）；
+    归 「已写入」；
+终
+
+测试.相等（数据库.事务（托管写入），「已写入」）；
+
+测试.相等（数据库.查询（「SELECT count(*) AS count FROM yanxu_driver_integration WHERE name IN ($1, $2)」，【「青青」，「回滚项」】）.标量（），1）；
+
+令 超时详情：典 为 {}；
+
+试 则
+    数据库.查询带选项（「SELECT pg_sleep(0.2) AS slept」，【】，言库.执行选项（）.超时（20））；
+救 所误 则
+    置 超时详情 为 言库.错误详情（所误）；
+终
+
+测试.相等（超时详情【「代码」】，「YANKU_TIMEOUT」）；
+
+数据库.取消（「idle-public-request」）；
+
+测试.相等（数据库.查询（「SELECT 1 AS value」，【】）.标量（），1）；
+
+定 池配置 为 言库.连接池配置（）.最小（1）.最大（2）.取得超时（1000）.健康间隔（0）；
+
+定 连接池 为 象城.创建连接池（连接配置，池配置）；
+
+定 租约 为 连接池.取得（）；
+
+测试.相等（租约.查询（「SELECT 2 AS value」，【】）.标量（），2）；
+
+租约.释放（）；
+
+测试.相等（连接池.状态（）【「总连接」】，1）；
+
+连接池.关闭平缓（1000）；
+
+定 标准连接 为 象城.驱动（）.连接（连接配置）；
+
+测试.相等（标准连接.查询（「SELECT 3 AS value」，【】）.标量（），3）；
+
+标准连接.关闭（）；
+
+定 新连接 为 数据库.重开（）；
+
+测试.相等（新连接.查询（「SELECT 4 AS value」，【】）.标量（），4）；
+
+新连接.关闭（）；
+
+数据库.执行（「DROP TABLE yanxu_driver_integration」，【】）；
+
+数据库.关闭（）；
