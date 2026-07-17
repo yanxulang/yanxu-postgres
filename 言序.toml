@@ -31,5 +31,5 @@ ABI = 2
 
 [原生.macos.arm64]
 文件 = "dist/aarch64-apple-darwin/libyanxu_postgres_native.dylib"
-校验和 = "f390e4d3f0c71d28f9a47a21190383c1cfa919e8f8852bd488628a6282e7fc69"
+校验和 = "ac3049c319c3269cf5e90b4f84b9a85a770238e23d9251c42c39bee6c4925712"
 大小 = 4154656

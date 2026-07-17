@@ -636,10 +636,20 @@ fn connect(
     root_pem: Option<&str>,
 ) -> Result<Client, &'static str> {
     match tls_mode {
-        TlsMode::Disable => config.connect(NoTls).map_err(connect_error_code),
-        TlsMode::Prefer | TlsMode::Require => {
+        TlsMode::Disable => config
+            .connect(NoTls)
+            .map_err(|error| connect_error_code(error, false)),
+        TlsMode::Prefer => {
             let tls = tls_connector(root_pem)?;
-            config.connect(tls).map_err(connect_error_code)
+            config
+                .connect(tls)
+                .map_err(|error| connect_error_code(error, false))
+        }
+        TlsMode::Require => {
+            let tls = tls_connector(root_pem)?;
+            config
+                .connect(tls)
+                .map_err(|error| connect_error_code(error, true))
         }
     }
 }
@@ -2252,11 +2262,12 @@ fn sqlstate_code(code: &SqlState) -> &'static str {
     }
 }
 
-fn connect_error_code(error: PgError) -> &'static str {
-    error
-        .as_db_error()
-        .map(|error| sqlstate_code(error.code()))
-        .unwrap_or("POSTGRES_CONNECT")
+fn connect_error_code(error: PgError, tls_required: bool) -> &'static str {
+    match error.as_db_error() {
+        Some(error) => sqlstate_code(error.code()),
+        None if tls_required => "POSTGRES_CONNECT_TLS",
+        None => "POSTGRES_CONNECT",
+    }
 }
 
 fn validate_sql_and_parameters(sql: &str, parameters: &[Data]) -> Result<(), &'static str> {
@@ -2616,6 +2627,46 @@ mod tests {
         })
     }
 
+    fn real_tls_configuration() -> Option<(String, String, String)> {
+        let names = [
+            "YANXU_POSTGRES_TLS_TEST_URL",
+            "YANXU_POSTGRES_TLS_BAD_HOST_URL",
+            "YANXU_POSTGRES_TLS_ROOT_PEM",
+        ];
+        let values = names.map(std::env::var);
+        if values.iter().all(Result::is_err) && std::env::var_os("CI").is_none() {
+            return None;
+        }
+        Some((
+            values[0]
+                .as_ref()
+                .unwrap_or_else(|_| panic!("{} is required", names[0]))
+                .clone(),
+            values[1]
+                .as_ref()
+                .unwrap_or_else(|_| panic!("{} is required", names[1]))
+                .clone(),
+            values[2]
+                .as_ref()
+                .unwrap_or_else(|_| panic!("{} is required", names[2]))
+                .clone(),
+        ))
+    }
+
+    fn tls_settings(address: String, root_pem: String) -> OpenSettings {
+        let mut values = BTreeMap::new();
+        values.insert("地址".into(), Data::String(address));
+        values.insert("TLS".into(), Data::String("验证完整".into()));
+        values.insert(
+            "选项".into(),
+            Data::Map(BTreeMap::from([(
+                "根证书PEM".into(),
+                Data::String(root_pem),
+            )])),
+        );
+        parse_open_settings(&values).unwrap()
+    }
+
     #[test]
     fn rejects_missing_identity_fields() {
         let values = BTreeMap::new();
@@ -2700,6 +2751,14 @@ mod tests {
         assert!(format!("{:?}", settings.config.get_hosts()).contains("db.example"));
         assert_eq!(settings.tls_mode, TlsMode::Require);
         assert_eq!(settings.tls_label, "验证完整");
+    }
+
+    #[test]
+    fn rejects_invalid_tls_root() {
+        assert!(matches!(
+            tls_connector(Some("not a PEM certificate")),
+            Err("POSTGRES_TLS_ROOT")
+        ));
     }
 
     #[test]
@@ -3113,5 +3172,40 @@ mod tests {
             None,
             None,
         ));
+    }
+
+    #[test]
+    fn real_postgres_tls_when_configured() {
+        let Some((address, bad_host_address, root_pem)) = real_tls_configuration() else {
+            return;
+        };
+        let settings = tls_settings(address, root_pem.clone());
+        assert_eq!(settings.tls_mode, TlsMode::Require);
+        let mut client = connect(
+            settings.config,
+            settings.tls_mode,
+            settings.root_pem.as_deref(),
+        )
+        .unwrap();
+        let encrypted = client
+            .query_one(
+                "SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0);
+        assert!(encrypted);
+        drop(client);
+
+        let bad_settings = tls_settings(bad_host_address, root_pem);
+        assert_eq!(
+            connect(
+                bad_settings.config,
+                bad_settings.tls_mode,
+                bad_settings.root_pem.as_deref(),
+            )
+            .err(),
+            Some("POSTGRES_CONNECT_TLS")
+        );
     }
 }
