@@ -1,0 +1,23 @@
+[package]
+name = "yanxu-postgres-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "YanXu ABI v2 PostgreSQL backend"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bytes = "1.12.1"
+chrono = "0.4.42"
+postgres = { version = "0.19.14", features = ["array-impls", "with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+postgres_rustls = "=0.1.4"
+rust_decimal = { version = "1.42.1", default-features = false, features = ["db-postgres", "std"] }
+rustls-native-certs = "0.8.4"
+rustls-pemfile = "2.2.0"
+serde_json = "1.0.149"
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
+uuid = "1.18.1"
