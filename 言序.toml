@@ -13,15 +13,23 @@
 
 [权限]
 文件 = []
-网络 = []
+网络 = ["*"]
 TCP监听 = []
 UDP绑定 = []
 环境 = []
 进程 = false
-原生扩展 = false
+原生扩展 = true
 
 [导出]
 默认 = "src/言库象城.yx"
 
 [构建]
 目标 = "字节码"
+
+[原生]
+ABI = 2
+
+[原生.macos.arm64]
+文件 = "dist/aarch64-apple-darwin/libyanxu_postgres_native.dylib"
+校验和 = "f390e4d3f0c71d28f9a47a21190383c1cfa919e8f8852bd488628a6282e7fc69"
+大小 = 4154656

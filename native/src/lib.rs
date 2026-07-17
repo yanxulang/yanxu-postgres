@@ -37,9 +37,14 @@ static FUNCTIONS: &[(&[u8], Operation)] = &[
     ("模式清单".as_bytes(), Operation::Schemas),
     ("表清单".as_bytes(), Operation::Tables),
     ("表结构".as_bytes(), Operation::TableStructure),
+    ("取消句柄".as_bytes(), Operation::CancellationHandle),
 ];
 
-static RESOURCE_TYPES: &[&[u8]] = &[backend::CONNECTION_TYPE, backend::STATEMENT_TYPE];
+static RESOURCE_TYPES: &[&[u8]] = &[
+    backend::CONNECTION_TYPE,
+    backend::STATEMENT_TYPE,
+    backend::CANCELLATION_TYPE,
+];
 
 #[unsafe(no_mangle)]
 pub extern "C" fn yanxu_native_module_v2() -> *const NativeModule {

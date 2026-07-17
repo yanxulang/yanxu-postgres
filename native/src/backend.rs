@@ -15,9 +15,9 @@ use std::error::Error;
 use std::ffi::c_void;
 use std::io::Cursor;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 const CONNECTION_MAGIC: u64 = 0x5941_4e58_5550_4753;
 const STATEMENT_MAGIC: u64 = 0x5941_4e58_5550_4754;
+const CANCELLATION_MAGIC: u64 = 0x5941_4e58_5550_4755;
 const MAX_SQL_BYTES: usize = 1024 * 1024;
 const MAX_PARAMETERS: usize = 65_535;
 const MAX_ROWS: usize = 100_000;
@@ -35,6 +36,7 @@ const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub static CONNECTION_TYPE: &[u8] = b"yanxu.postgres.connection";
 pub static STATEMENT_TYPE: &[u8] = b"yanxu.postgres.statement";
+pub static CANCELLATION_TYPE: &[u8] = b"yanxu.postgres.cancellation";
 
 #[derive(Clone, Copy)]
 pub struct HostApi(pub NativeHost);
@@ -62,6 +64,7 @@ pub enum Operation {
     Schemas = 18,
     Tables = 19,
     TableStructure = 20,
+    CancellationHandle = 21,
 }
 
 impl Operation {
@@ -87,6 +90,7 @@ impl Operation {
             18 => Some(Self::Schemas),
             19 => Some(Self::Tables),
             20 => Some(Self::TableStructure),
+            21 => Some(Self::CancellationHandle),
             _ => None,
         }
     }
@@ -137,6 +141,7 @@ pub struct ConnectionResource {
     client: Option<Client>,
     tls_mode: String,
     cancel_settings: CancelSettings,
+    operation_control: Arc<OperationControl>,
     server_version: String,
     transaction_active: bool,
 }
@@ -148,11 +153,147 @@ pub struct StatementResource {
     parent_connection: u64,
 }
 
+pub struct CancellationResource {
+    magic: u64,
+    token: CancelToken,
+    settings: CancelSettings,
+    operation_control: Arc<OperationControl>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CancelStatus {
+    None,
+    Sending,
+    Sent,
+    Failed(&'static str),
+}
+
+struct OperationState {
+    active: bool,
+    request_id: Option<String>,
+    cancel_status: CancelStatus,
+}
+
+struct OperationControl {
+    state: Mutex<OperationState>,
+    changed: Condvar,
+}
+
+impl OperationControl {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(OperationState {
+                active: false,
+                request_id: None,
+                cancel_status: CancelStatus::None,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn begin(&self, request_id: Option<&str>) -> Result<(), &'static str> {
+        let mut state = self.state.lock().map_err(|_| "POSTGRES_CANCEL_STATE")?;
+        if state.active {
+            return Err("POSTGRES_CONNECTION_BUSY");
+        }
+        state.active = true;
+        state.request_id = request_id.map(str::to_owned);
+        state.cancel_status = CancelStatus::None;
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<CancelStatus, &'static str> {
+        let mut state = self.state.lock().map_err(|_| "POSTGRES_CANCEL_STATE")?;
+        while state.cancel_status == CancelStatus::Sending {
+            state = self
+                .changed
+                .wait(state)
+                .map_err(|_| "POSTGRES_CANCEL_STATE")?;
+        }
+        let status = state.cancel_status;
+        state.active = false;
+        state.request_id = None;
+        state.cancel_status = CancelStatus::None;
+        self.changed.notify_all();
+        Ok(status)
+    }
+
+    fn request_cancel(
+        &self,
+        request_id: Option<&str>,
+        token: &CancelToken,
+        settings: &CancelSettings,
+    ) -> Result<bool, &'static str> {
+        self.request_cancel_with(request_id, || send_cancel(token, settings))
+    }
+
+    fn request_cancel_with<F>(
+        &self,
+        request_id: Option<&str>,
+        send: F,
+    ) -> Result<bool, &'static str>
+    where
+        F: FnOnce() -> Result<(), &'static str>,
+    {
+        {
+            let mut state = self.state.lock().map_err(|_| "POSTGRES_CANCEL_STATE")?;
+            loop {
+                if !state.active {
+                    return Ok(false);
+                }
+                if let Some(request_id) = request_id
+                    && state.request_id.as_deref() != Some(request_id)
+                {
+                    return Err("POSTGRES_CANCEL_REQUEST");
+                }
+                match state.cancel_status {
+                    CancelStatus::Sending => {
+                        state = self
+                            .changed
+                            .wait(state)
+                            .map_err(|_| "POSTGRES_CANCEL_STATE")?;
+                    }
+                    CancelStatus::Sent => return Ok(true),
+                    CancelStatus::Failed(code) => return Err(code),
+                    CancelStatus::None => {
+                        state.cancel_status = CancelStatus::Sending;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let result = send();
+        let mut state = self.state.lock().map_err(|_| "POSTGRES_CANCEL_STATE")?;
+        state.cancel_status = match result {
+            Ok(()) => CancelStatus::Sent,
+            Err(code) => CancelStatus::Failed(code),
+        };
+        self.changed.notify_all();
+        result.map(|_| true)
+    }
+
+    #[cfg(test)]
+    fn active_request_is(&self, request_id: &str) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.active && state.request_id.as_deref() == Some(request_id))
+            .unwrap_or(false)
+    }
+}
+
 struct OpenSettings {
     config: Config,
     tls_mode: TlsMode,
     tls_label: String,
     root_pem: Option<String>,
+}
+
+#[derive(Default)]
+struct OperationOptions {
+    timeout: Option<u64>,
+    request_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,11 +370,23 @@ pub unsafe fn call(
             let resource = unsafe { connection_resource(arguments, host) }?;
             let sql = text(&arguments[1])?;
             let parameters = parameters(&arguments[2])?;
-            let timeout = timeout_argument(arguments.get(3))?;
+            let options = operation_options(arguments.get(3))?;
             let value = if matches!(operation, Operation::Query) {
-                query_sql(resource, sql, parameters, timeout)
+                query_sql(
+                    resource,
+                    sql,
+                    parameters,
+                    options.timeout,
+                    options.request_id.as_deref(),
+                )
             } else {
-                execute_sql(resource, sql, parameters, timeout)
+                execute_sql(
+                    resource,
+                    sql,
+                    parameters,
+                    options.timeout,
+                    options.request_id.as_deref(),
+                )
             };
             Ok(Output::Value(value))
         }
@@ -282,11 +435,23 @@ pub unsafe fn call(
             require_range(arguments, 2, 3)?;
             let (statement, resource) = unsafe { prepared_context(arguments, host) }?;
             let parameters = parameters(&arguments[1])?;
-            let timeout = timeout_argument(arguments.get(2))?;
+            let options = operation_options(arguments.get(2))?;
             let value = if matches!(operation, Operation::StatementQuery) {
-                query_prepared(resource, statement, parameters, timeout)
+                query_prepared(
+                    resource,
+                    statement,
+                    parameters,
+                    options.timeout,
+                    options.request_id.as_deref(),
+                )
             } else {
-                execute_prepared(resource, statement, parameters, timeout)
+                execute_prepared(
+                    resource,
+                    statement,
+                    parameters,
+                    options.timeout,
+                    options.request_id.as_deref(),
+                )
             };
             Ok(Output::Value(value))
         }
@@ -296,9 +461,12 @@ pub unsafe fn call(
             Ok(Output::Value(statement_information(statement)))
         }
         Operation::Cancel => {
-            require_count(arguments, 1)?;
-            let resource = unsafe { connection_resource(arguments, host) }?;
-            Ok(Output::Value(cancel_connection(resource)))
+            require_count(arguments, 2)?;
+            let resource = unsafe { cancellation_resource(arguments, host) }?;
+            Ok(Output::Value(cancel_request(
+                resource,
+                request_id(&arguments[1])?,
+            )))
         }
         Operation::Ping => {
             require_count(arguments, 1)?;
@@ -328,6 +496,11 @@ pub unsafe fn call(
                 text(&arguments[2])?,
             )))
         }
+        Operation::CancellationHandle => {
+            require_count(arguments, 1)?;
+            let (handle, resource) = unsafe { connection_resource_with_handle(arguments, host) }?;
+            cancellation_handle(resource, handle).map(Output::Resource)
+        }
     }
 }
 
@@ -353,6 +526,7 @@ fn open(arguments: &[Data]) -> Result<ResourceOutput, &'static str> {
             mode: settings.tls_mode,
             root_pem: settings.root_pem,
         },
+        operation_control: Arc::new(OperationControl::new()),
         server_version,
         transaction_active: false,
     };
@@ -501,42 +675,76 @@ fn tls_connector(root_pem: Option<&str>) -> Result<MakeTlsConnector, &'static st
 fn run_operation<T, F>(
     resource: &mut ConnectionResource,
     timeout: Option<u64>,
+    request_id: Option<&str>,
     operation: F,
 ) -> Result<T, NativeFailure>
 where
     T: Send,
     F: FnOnce(&mut Client) -> Result<T, NativeFailure>,
 {
+    if resource.client.is_none() {
+        return Err(NativeFailure::Code("POSTGRES_CONNECTION_CLOSED"));
+    }
+    let operation_control = Arc::clone(&resource.operation_control);
+    operation_control
+        .begin(request_id)
+        .map_err(NativeFailure::Code)?;
     let settings = resource.cancel_settings.clone();
-    let client = resource
-        .client
-        .as_mut()
-        .ok_or(NativeFailure::Code("POSTGRES_CONNECTION_CLOSED"))?;
-    let Some(timeout) = timeout else {
-        return operation(client);
-    };
-    let token = client.cancel_token();
     let fired = Arc::new(AtomicBool::new(false));
-    let fired_for_thread = Arc::clone(&fired);
-    let (finished, receiver) = mpsc::channel();
-    let timer = thread::spawn(move || {
-        if matches!(
-            receiver.recv_timeout(Duration::from_millis(timeout)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            fired_for_thread.store(true, Ordering::Release);
-            let _ = send_cancel(&token, &settings);
-        }
+    let (finished, timer) = timeout.map_or((None, None), |timeout| {
+        let token = resource.client.as_ref().unwrap().cancel_token();
+        let fired_for_thread = Arc::clone(&fired);
+        let control_for_thread = Arc::clone(&operation_control);
+        let (finished, receiver) = mpsc::channel();
+        let timer = thread::spawn(move || {
+            if matches!(
+                receiver.recv_timeout(Duration::from_millis(timeout)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                fired_for_thread.store(true, Ordering::Release);
+                let _ = control_for_thread.request_cancel(None, &token, &settings);
+            }
+        });
+        (Some(finished), Some(timer))
     });
-    let result = operation(client);
-    let _ = finished.send(());
-    if timer.join().is_err() {
+    let result = operation(resource.client.as_mut().unwrap());
+    if let Some(finished) = finished {
+        let _ = finished.send(());
+    }
+    let timer_failed = timer.is_some_and(|timer| timer.join().is_err());
+    let cancel_status = match operation_control.finish() {
+        Ok(status) => status,
+        Err(code) => {
+            resource.client.take();
+            return Err(NativeFailure::Code(code));
+        }
+    };
+    let server_confirmed_cancel = result_is_query_cancelled(&result);
+    if timer_failed {
+        resource.client.take();
         return Err(NativeFailure::Code("POSTGRES_CANCEL_THREAD"));
     }
     if fired.load(Ordering::Acquire) {
+        if !server_confirmed_cancel {
+            resource.client.take();
+        }
         return Err(NativeFailure::Code("TIMEOUT"));
     }
+    if cancel_status == CancelStatus::Sent && !server_confirmed_cancel {
+        resource.client.take();
+        return Err(NativeFailure::Code("POSTGRES_CANCEL_RACE"));
+    }
     result
+}
+
+fn result_is_query_cancelled<T>(result: &Result<T, NativeFailure>) -> bool {
+    matches!(
+        result,
+        Err(NativeFailure::Database(error))
+            if error
+                .as_db_error()
+                .is_some_and(|error| error.code().code() == "57014")
+    )
 }
 
 fn execute_sql(
@@ -544,22 +752,27 @@ fn execute_sql(
     sql: &str,
     parameters: &[Data],
     timeout: Option<u64>,
+    request_id: Option<&str>,
 ) -> Data {
     if let Err(code) = validate_sql_and_parameters(sql, parameters) {
         return failure_response(code);
     }
     let transaction_active = resource.transaction_active;
-    let result = run_operation(resource, timeout, |client| {
+    let next_transaction_state = transaction_state_after(sql, transaction_active);
+    let result = run_operation(resource, timeout, request_id, |client| {
         let statement = client.prepare(sql)?;
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         let references = parameter_references(&values);
         Ok(client.execute(&statement, &references)?)
     });
     match result {
-        Ok(changed) => success_response(
-            changed,
-            native_metadata_from_state(transaction_active, Vec::new()),
-        ),
+        Ok(changed) => {
+            resource.transaction_active = next_transaction_state;
+            success_response(
+                changed,
+                native_metadata_from_state(next_transaction_state, Vec::new()),
+            )
+        }
         Err(error) => native_failure_response(error),
     }
 }
@@ -569,11 +782,12 @@ fn query_sql(
     sql: &str,
     parameters: &[Data],
     timeout: Option<u64>,
+    request_id: Option<&str>,
 ) -> Data {
     if let Err(code) = validate_sql_and_parameters(sql, parameters) {
         return failure_response(code);
     }
-    let result = run_operation(resource, timeout, |client| {
+    let result = run_operation(resource, timeout, request_id, |client| {
         let statement = client.prepare(sql)?;
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         let references = parameter_references(&values);
@@ -659,7 +873,7 @@ fn prepare_statement(
     timeout: Option<u64>,
 ) -> Result<ResourceOutput, &'static str> {
     validate_sql_and_parameters(sql, &[])?;
-    let statement = run_operation(resource, timeout, |client| Ok(client.prepare(sql)?))
+    let statement = run_operation(resource, timeout, None, |client| Ok(client.prepare(sql)?))
         .map_err(native_failure_code)?;
     Ok(ResourceOutput::new(
         Box::new(StatementResource {
@@ -679,13 +893,14 @@ fn execute_prepared(
     statement: &StatementResource,
     parameters: &[Data],
     timeout: Option<u64>,
+    request_id: Option<&str>,
 ) -> Data {
     if parameters.len() > MAX_PARAMETERS {
         return failure_response("POSTGRES_PARAMETER_LIMIT");
     }
     let statement = statement.statement.clone();
     let transaction_active = resource.transaction_active;
-    let result = run_operation(resource, timeout, |client| {
+    let result = run_operation(resource, timeout, request_id, |client| {
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         let references = parameter_references(&values);
         let changed = client.execute(&statement, &references)?;
@@ -705,13 +920,14 @@ fn query_prepared(
     statement: &StatementResource,
     parameters: &[Data],
     timeout: Option<u64>,
+    request_id: Option<&str>,
 ) -> Data {
     if parameters.len() > MAX_PARAMETERS {
         return failure_response("POSTGRES_PARAMETER_LIMIT");
     }
     let statement = statement.statement.clone();
     let transaction_active = resource.transaction_active;
-    let result = run_operation(resource, timeout, |client| {
+    let result = run_operation(resource, timeout, request_id, |client| {
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         let references = parameter_references(&values);
         query_rows(client, &statement, &references)
@@ -863,7 +1079,9 @@ fn execute_control(
     sql: &str,
     timeout: Option<u64>,
 ) -> Result<(), NativeFailure> {
-    run_operation(resource, timeout, |client| Ok(client.batch_execute(sql)?))
+    run_operation(resource, timeout, None, |client| {
+        Ok(client.batch_execute(sql)?)
+    })
 }
 
 fn quote_identifier(name: &str, code: &'static str) -> Result<String, &'static str> {
@@ -874,22 +1092,45 @@ fn quote_identifier(name: &str, code: &'static str) -> Result<String, &'static s
     Ok(format!("\"{}\"", name.replace('"', "\"\"")))
 }
 
-fn cancel_connection(resource: &mut ConnectionResource) -> Data {
-    let Some(client) = resource.client.as_ref() else {
-        return failure_response("POSTGRES_CONNECTION_CLOSED");
-    };
-    match send_cancel(&client.cancel_token(), &resource.cancel_settings) {
-        Ok(()) => success_response(
-            0,
-            native_metadata_from_state(resource.transaction_active, Vec::new()),
-        ),
+fn cancellation_handle(
+    resource: &ConnectionResource,
+    parent_connection: u64,
+) -> Result<ResourceOutput, &'static str> {
+    let client = resource
+        .client
+        .as_ref()
+        .ok_or("POSTGRES_CONNECTION_CLOSED")?;
+    Ok(ResourceOutput::new(
+        Box::new(CancellationResource {
+            magic: CANCELLATION_MAGIC,
+            token: client.cancel_token(),
+            settings: resource.cancel_settings.clone(),
+            operation_control: Arc::clone(&resource.operation_control),
+        }),
+        CANCELLATION_TYPE,
+        parent_connection,
+        drop_cancellation,
+    ))
+}
+
+fn cancel_request(resource: &CancellationResource, request_id: &str) -> Data {
+    match resource.operation_control.request_cancel(
+        Some(request_id),
+        &resource.token,
+        &resource.settings,
+    ) {
+        Ok(sent) => {
+            let mut metadata = BTreeMap::new();
+            metadata.insert("已发送取消".into(), Data::Bool(sent));
+            success_response(0, metadata)
+        }
         Err(code) => failure_response(code),
     }
 }
 
 fn ping(resource: &mut ConnectionResource) -> Data {
     let transaction_active = resource.transaction_active;
-    match run_operation(resource, Some(5_000), |client| {
+    match run_operation(resource, Some(5_000), None, |client| {
         client.simple_query("SELECT 1")?;
         Ok(())
     }) {
@@ -1007,7 +1248,7 @@ fn catalog_operation<F>(resource: &mut ConnectionResource, operation: F) -> Data
 where
     F: FnOnce(&mut Client) -> Result<Data, NativeFailure>,
 {
-    match run_operation(resource, Some(10_000), operation) {
+    match run_operation(resource, Some(10_000), None, operation) {
         Ok(value) => value,
         Err(error) => native_failure_response(error),
     }
@@ -1289,6 +1530,11 @@ fn validate_parameter(value: &Data, ty: &Type) -> Result<(), &'static str> {
     if !parameter_type_supported(ty) {
         return Err("POSTGRES_PARAMETER_DATABASE_TYPE");
     }
+    if (*ty == Type::JSON || *ty == Type::JSONB) && !matches!(value, Data::Nil) {
+        return data_to_json(value)
+            .map(|_| ())
+            .map_err(|_| "POSTGRES_PARAMETER_TYPE");
+    }
     match value {
         Data::Nil => Ok(()),
         Data::Bool(_) if *ty == Type::BOOL => Ok(()),
@@ -1296,11 +1542,6 @@ fn validate_parameter(value: &Data, ty: &Type) -> Result<(), &'static str> {
         Data::Number(value) => validate_number(*value, ty),
         Data::String(value) => validate_string(value, ty),
         Data::Bytes(_) if *ty == Type::BYTEA => Ok(()),
-        Data::Array(_) | Data::Map(_) if *ty == Type::JSON || *ty == Type::JSONB => {
-            data_to_json(value)
-                .map(|_| ())
-                .map_err(|_| "POSTGRES_PARAMETER_TYPE")
-        }
         Data::Array(values) => validate_array(values, ty),
         _ => Err("POSTGRES_PARAMETER_TYPE"),
     }
@@ -1479,6 +1720,9 @@ fn encode_parameter(
     if matches!(value, Data::Nil) {
         return Ok(IsNull::Yes);
     }
+    if *ty == Type::JSON || *ty == Type::JSONB {
+        return data_to_json(value)?.to_sql(ty, out);
+    }
     match (value, ty) {
         (Data::Bool(value), ty) if *ty == Type::BOOL => value.to_sql(ty, out),
         (Data::Integer(value), ty) if *ty == Type::INT2 => i16::try_from(*value)?.to_sql(ty, out),
@@ -1520,17 +1764,11 @@ fn encode_parameter(
         (Data::String(value), ty) if *ty == Type::NUMERIC => {
             Decimal::from_str(value)?.to_sql(ty, out)
         }
-        (Data::String(value), ty) if *ty == Type::JSON || *ty == Type::JSONB => {
-            serde_json::from_str::<JsonValue>(value)?.to_sql(ty, out)
-        }
         (Data::String(value), ty) if scalar_text_type(ty) => {
             out.extend_from_slice(value.as_bytes());
             Ok(IsNull::No)
         }
         (Data::Bytes(value), ty) if *ty == Type::BYTEA => value.to_sql(ty, out),
-        (Data::Map(_) | Data::Array(_), ty) if *ty == Type::JSON || *ty == Type::JSONB => {
-            data_to_json(value)?.to_sql(ty, out)
-        }
         (Data::Array(values), ty) if matches!(ty.kind(), Kind::Array(_)) => {
             encode_array(values, ty, out)
         }
@@ -2034,6 +2272,26 @@ fn validate_sql_and_parameters(sql: &str, parameters: &[Data]) -> Result<(), &'s
     Ok(())
 }
 
+fn transaction_state_after(sql: &str, current: bool) -> bool {
+    let normalized = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .map(str::to_ascii_uppercase)
+        .collect::<Vec<_>>();
+    match normalized.as_slice() {
+        [first, ..] if first == "BEGIN" => true,
+        [first, second, ..] if first == "START" && second == "TRANSACTION" => true,
+        [first, ..] if first == "COMMIT" || first == "END" => false,
+        [first, ..]
+            if first == "ROLLBACK" && normalized.get(1).is_none_or(|value| value != "TO") =>
+        {
+            false
+        }
+        _ => current,
+    }
+}
+
 fn safe_integer(value: i64) -> Data {
     if value.unsigned_abs() <= MAX_SAFE_INTEGER as u64 {
         Data::Integer(value)
@@ -2079,18 +2337,40 @@ fn require_range(arguments: &[Data], minimum: usize, maximum: usize) -> Result<(
 }
 
 fn timeout_argument(options: Option<&Data>) -> Result<Option<u64>, &'static str> {
+    operation_options(options).map(|options| options.timeout)
+}
+
+fn operation_options(options: Option<&Data>) -> Result<OperationOptions, &'static str> {
     let Some(options) = options else {
-        return Ok(None);
+        return Ok(OperationOptions::default());
     };
     if matches!(options, Data::Nil) {
-        return Ok(None);
+        return Ok(OperationOptions::default());
     }
     let options = options.as_map().ok_or("POSTGRES_TIMEOUT_OPTION")?;
-    match options.get("超时毫秒") {
+    let timeout = match options.get("超时毫秒") {
         None | Some(Data::Nil) => Ok(None),
-        Some(Data::Integer(value)) if (1..=604_800_000).contains(value) => Ok(Some(*value as u64)),
+        Some(Data::Integer(value)) if (0..=604_800_000).contains(value) => Ok(Some(*value as u64)),
         _ => Err("POSTGRES_TIMEOUT_OPTION"),
+    }?;
+    let request_id = options
+        .get("请求标识")
+        .filter(|value| !matches!(value, Data::Nil))
+        .map(request_id)
+        .transpose()?
+        .map(str::to_owned);
+    Ok(OperationOptions {
+        timeout,
+        request_id,
+    })
+}
+
+fn request_id(value: &Data) -> Result<&str, &'static str> {
+    let value = value.as_text().ok_or("POSTGRES_REQUEST_ID")?;
+    if value.trim().is_empty() || value.len() > 256 || value.as_bytes().contains(&0) {
+        return Err("POSTGRES_REQUEST_ID");
     }
+    Ok(value)
 }
 
 fn text(value: &Data) -> Result<&str, &'static str> {
@@ -2216,6 +2496,25 @@ unsafe fn statement_resource<'a>(
     Ok(resource)
 }
 
+unsafe fn cancellation_resource<'a>(
+    arguments: &[Data],
+    host: HostApi,
+) -> Result<&'a CancellationResource, &'static str> {
+    let Data::Resource(handle) = arguments.first().ok_or("POSTGRES_ARGUMENT_COUNT")? else {
+        return Err("POSTGRES_ARGUMENT_TYPE");
+    };
+    let getter = host.0.resource_get.ok_or("POSTGRES_HOST_RESOURCE")?;
+    let mut raw = std::ptr::null_mut();
+    if unsafe { getter(host.0.context, *handle, &mut raw) } != abi::OK || raw.is_null() {
+        return Err("POSTGRES_CANCELLATION_CLOSED");
+    }
+    let resource = unsafe { &*raw.cast::<CancellationResource>() };
+    if resource.magic != CANCELLATION_MAGIC {
+        return Err("POSTGRES_RESOURCE_TYPE");
+    }
+    Ok(resource)
+}
+
 unsafe fn prepared_context<'a>(
     arguments: &[Data],
     host: HostApi,
@@ -2257,16 +2556,28 @@ pub unsafe extern "C" fn drop_statement(resource: *mut c_void) {
     }
 }
 
+pub unsafe extern "C" fn drop_cancellation(resource: *mut c_void) {
+    if !resource.is_null() {
+        let mut resource = unsafe { Box::from_raw(resource.cast::<CancellationResource>()) };
+        resource.magic = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn response_map(value: &Data) -> &BTreeMap<String, Data> {
         value.as_map().expect("response must be a map")
     }
 
     fn assert_success(value: &Data) {
-        assert_eq!(response_map(value).get("成功"), Some(&Data::Bool(true)));
+        assert_eq!(
+            response_map(value).get("成功"),
+            Some(&Data::Bool(true)),
+            "unexpected native response: {value:?}"
+        );
     }
 
     fn real_resource() -> Option<ConnectionResource> {
@@ -2299,6 +2610,7 @@ mod tests {
                 mode: settings.tls_mode,
                 root_pem: settings.root_pem,
             },
+            operation_control: Arc::new(OperationControl::new()),
             server_version,
             transaction_active: false,
         })
@@ -2311,6 +2623,56 @@ mod tests {
             parse_open_settings(&values).err(),
             Some("POSTGRES_OPEN_CONFIG")
         );
+    }
+
+    #[test]
+    fn coalesces_concurrent_cancellation_requests() {
+        let control = Arc::new(OperationControl::new());
+        let send_count = Arc::new(AtomicUsize::new(0));
+        let idle_count = Arc::clone(&send_count);
+        assert_eq!(
+            control.request_cancel_with(Some("idle"), || {
+                idle_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }),
+            Ok(false)
+        );
+        control.begin(Some("request-1")).unwrap();
+        let mismatch_count = Arc::clone(&send_count);
+        assert_eq!(
+            control.request_cancel_with(Some("request-2"), || {
+                mismatch_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }),
+            Err("POSTGRES_CANCEL_REQUEST")
+        );
+
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel();
+        let first_control = Arc::clone(&control);
+        let first_count = Arc::clone(&send_count);
+        let first = thread::spawn(move || {
+            first_control.request_cancel_with(Some("request-1"), || {
+                first_count.fetch_add(1, Ordering::Relaxed);
+                started_sender.send(()).unwrap();
+                release_receiver.recv().unwrap();
+                Ok(())
+            })
+        });
+        started_receiver.recv().unwrap();
+        let second_control = Arc::clone(&control);
+        let second_count = Arc::clone(&send_count);
+        let second = thread::spawn(move || {
+            second_control.request_cancel_with(Some("request-1"), || {
+                second_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+        });
+        release_sender.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok(true));
+        assert_eq!(second.join().unwrap(), Ok(true));
+        assert_eq!(send_count.load(Ordering::Relaxed), 1);
+        assert_eq!(control.finish(), Ok(CancelStatus::Sent));
     }
 
     #[test]
@@ -2383,13 +2745,31 @@ mod tests {
             Err("POSTGRES_PARAMETER_RANGE")
         );
         assert_eq!(
-            validate_parameter(&Data::String("not-json".into()), &Type::JSONB),
+            validate_parameter(&Data::Bytes(vec![0, 1]), &Type::JSONB),
             Err("POSTGRES_PARAMETER_TYPE")
         );
         assert_eq!(
             validate_parameter(&Data::String("not-a-uuid".into()), &Type::UUID),
             Err("POSTGRES_PARAMETER_TYPE")
         );
+        assert!(validate_parameter(&Data::String("文字值".into()), &Type::JSONB).is_ok());
+        assert!(validate_parameter(&Data::Integer(10), &Type::JSONB).is_ok());
+        assert!(validate_parameter(&Data::Bool(true), &Type::JSONB).is_ok());
+    }
+
+    #[test]
+    fn tracks_only_top_level_transaction_controls() {
+        assert!(transaction_state_after(
+            "BEGIN ISOLATION LEVEL SERIALIZABLE",
+            false
+        ));
+        assert!(transaction_state_after(
+            "ROLLBACK TO SAVEPOINT nested",
+            true
+        ));
+        assert!(!transaction_state_after("COMMIT", true));
+        assert!(!transaction_state_after("ROLLBACK;", true));
+        assert!(transaction_state_after("UPDATE items SET value = 1", true));
     }
 
     #[test]
@@ -2429,10 +2809,19 @@ mod tests {
         let enum_name = format!("yanxu_state_{}", std::process::id());
         let quoted = quote_identifier(&table, "TEST").unwrap();
         let quoted_enum = quote_identifier(&enum_name, "TEST").unwrap();
+        resource
+            .client
+            .as_mut()
+            .unwrap()
+            .batch_execute(&format!(
+                "DROP TABLE IF EXISTS {quoted} CASCADE; DROP TYPE IF EXISTS {quoted_enum} CASCADE"
+            ))
+            .unwrap();
         assert_success(&execute_sql(
             &mut resource,
             &format!("CREATE TYPE {quoted_enum} AS ENUM ('normal', 'paused')"),
             &[],
+            None,
             None,
         ));
         let create = format!(
@@ -2448,7 +2837,7 @@ mod tests {
              state_history {quoted_enum}[] NOT NULL DEFAULT '{{}}',\
              parent_id BIGINT REFERENCES {quoted}(id))"
         );
-        assert_success(&execute_sql(&mut resource, &create, &[], None));
+        assert_success(&execute_sql(&mut resource, &create, &[], None, None));
 
         let mut profile = BTreeMap::new();
         profile.insert("等级".into(), Data::Integer(10));
@@ -2474,6 +2863,7 @@ mod tests {
                 ]),
             ],
             None,
+            None,
         );
         assert_success(&inserted);
 
@@ -2492,6 +2882,7 @@ mod tests {
             &mut resource,
             &prepared,
             &[Data::String("子衿".into())],
+            None,
             None,
         );
         assert_success(&selected);
@@ -2561,6 +2952,7 @@ mod tests {
             &duplicate,
             &[Data::String("子衿".into())],
             None,
+            None,
         );
         assert_eq!(
             response_map(&failed).get("代码"),
@@ -2577,6 +2969,7 @@ mod tests {
             &transaction_insert,
             &[Data::String("事务甲".into())],
             None,
+            None,
         ));
         assert_success(&savepoint_control(
             &mut resource,
@@ -2587,6 +2980,7 @@ mod tests {
             &mut resource,
             &transaction_insert,
             &[Data::String("事务乙".into())],
+            None,
             None,
         ));
         assert_success(&savepoint_control(
@@ -2604,6 +2998,7 @@ mod tests {
             &format!("SELECT count(*) AS count FROM {quoted} WHERE name IN ($1, $2)"),
             &[Data::String("事务甲".into()), Data::String("事务乙".into())],
             None,
+            None,
         );
         let transaction_rows = response_map(&transaction_count)
             .get("行")
@@ -2619,6 +3014,7 @@ mod tests {
             &mut resource,
             &format!("SELECT count(*) AS count FROM {quoted} WHERE name IN ($1, $2)"),
             &[Data::String("事务甲".into()), Data::String("事务乙".into())],
+            None,
             None,
         );
         let rolled_back_rows = response_map(&rolled_back)
@@ -2636,18 +3032,71 @@ mod tests {
             "SELECT pg_sleep(0.2) AS slept",
             &[],
             Some(20),
+            Some("timeout-request"),
         );
         assert_eq!(
             response_map(&timed_out).get("代码"),
             Some(&Data::String("TIMEOUT".into()))
         );
         assert_success(&ping(&mut resource));
-        assert_success(&cancel_connection(&mut resource));
+
+        let cancellation = CancellationResource {
+            magic: CANCELLATION_MAGIC,
+            token: resource.client.as_ref().unwrap().cancel_token(),
+            settings: resource.cancel_settings.clone(),
+            operation_control: Arc::clone(&resource.operation_control),
+        };
+        let idle_cancel = cancel_request(&cancellation, "idle-request");
+        assert_success(&idle_cancel);
+        assert_eq!(
+            response_map(&idle_cancel)
+                .get("元数据")
+                .unwrap()
+                .as_map()
+                .unwrap()
+                .get("已发送取消"),
+            Some(&Data::Bool(false))
+        );
+        assert_success(&ping(&mut resource));
+
+        let operation_control = Arc::clone(&resource.operation_control);
+        let explicitly_cancelled = thread::scope(|scope| {
+            let query = scope.spawn(|| {
+                query_sql(
+                    &mut resource,
+                    "SELECT pg_sleep(5) AS slept",
+                    &[],
+                    None,
+                    Some("explicit-request"),
+                )
+            });
+            for _ in 0..1_000 {
+                if operation_control.active_request_is("explicit-request") {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(operation_control.active_request_is("explicit-request"));
+            thread::sleep(Duration::from_millis(25));
+            let mismatched = cancel_request(&cancellation, "other-request");
+            assert_eq!(
+                response_map(&mismatched).get("代码"),
+                Some(&Data::String("POSTGRES_CANCEL_REQUEST".into()))
+            );
+            assert_success(&cancel_request(&cancellation, "explicit-request"));
+            query.join().unwrap()
+        });
+        assert_eq!(
+            response_map(&explicitly_cancelled).get("代码"),
+            Some(&Data::String("CANCELLED".into()))
+        );
+        assert_success(&ping(&mut resource));
 
         assert_success(&execute_sql(
             &mut resource,
             &format!("DROP TABLE {quoted}"),
             &[],
+            None,
             None,
         ));
         assert_eq!(
@@ -2661,6 +3110,7 @@ mod tests {
             &mut resource,
             &format!("DROP TYPE {quoted_enum}"),
             &[],
+            None,
             None,
         ));
     }
