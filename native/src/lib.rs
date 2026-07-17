@@ -22,9 +22,21 @@ static FUNCTIONS: &[(&[u8], Operation)] = &[
     ("查询".as_bytes(), Operation::Query),
     ("信息".as_bytes(), Operation::Information),
     ("关闭".as_bytes(), Operation::Close),
+    ("开始事务".as_bytes(), Operation::Begin),
+    ("提交".as_bytes(), Operation::Commit),
+    ("回滚".as_bytes(), Operation::Rollback),
+    ("保存点".as_bytes(), Operation::Savepoint),
+    ("回滚至".as_bytes(), Operation::RollbackTo),
+    ("释放点".as_bytes(), Operation::Release),
+    ("准备语句".as_bytes(), Operation::Prepare),
+    ("执行语句".as_bytes(), Operation::StatementExecute),
+    ("查询语句".as_bytes(), Operation::StatementQuery),
+    ("语句信息".as_bytes(), Operation::StatementInformation),
+    ("取消".as_bytes(), Operation::Cancel),
+    ("探活".as_bytes(), Operation::Ping),
 ];
 
-static RESOURCE_TYPES: &[&[u8]] = &[backend::CONNECTION_TYPE];
+static RESOURCE_TYPES: &[&[u8]] = &[backend::CONNECTION_TYPE, backend::STATEMENT_TYPE];
 
 #[unsafe(no_mangle)]
 pub extern "C" fn yanxu_native_module_v2() -> *const NativeModule {
