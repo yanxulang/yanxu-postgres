@@ -1,0 +1,115 @@
+引「标准:文字」为 文字；
+
+引「标准:数学」为 数学；
+
+引「包:言库」为 言库；
+
+引「工具.yx」取 复制列，整数文；
+
+公 类 PostgreSQL表达式 则
+    公 只 域 SQL：文；
+    私 域 参数值：列；
+    公 法 初始化（SQL：文，参数：列） 则
+        若 （文字.修剪（SQL） 等于 「」） 则
+            抛 「YANXIANG_EXPRESSION_SQL：PostgreSQL 表达式 SQL 不可为空」；
+        终
+        置 此.SQL 为 SQL；
+        置 此.参数值 为 复制列（参数）；
+    终
+    公 法 参数（）：列 则
+        归 复制列（此.参数值）；
+    终
+    公 法 转典（）：典 则
+        归 {「SQL」：此.SQL，「参数」：此.参数（）}；
+    终
+终
+
+法 规范路径（各段：列）：列<文> 则
+    若 （长度（各段） 大于 64） 则
+        抛 「YANXIANG_JSON_PATH_DEPTH：JSONB 路径超过 64 层」；
+    终
+    令 结果：列<文> 为 【】；
+    逐 段 于 各段 则
+        若 （段 是 文） 则
+            若 （长度（段） 大于 512） 则
+                抛 「YANXIANG_JSON_PATH_SEGMENT：JSONB 路径段超过 512 字符」；
+            终
+            追加（结果，段）；
+        否则
+            若 （段 是 数） 则
+                若 （（数学.下取整（段） 不等于 段） 或 （段 小于 0）） 则
+                    抛 「YANXIANG_JSON_PATH_INDEX：JSONB 路径索引须为非负整数」；
+                终
+                追加（结果，整数文（段））；
+            否则
+                抛 「YANXIANG_JSON_PATH_TYPE：JSONB 路径段须为文字或非负整数」；
+            终
+        终
+    终
+    归 结果；
+终
+
+公 类 PostgreSQL言据路径 则
+    私 域 列SQL：文；
+    私 域 路径值：列<文>；
+    公 法 初始化（列名：文，各段：列） 则
+        置 此.列SQL 为 言库.PostgreSQL方言（）.引名（列名）；
+        置 此.路径值 为 规范路径（各段）；
+    终
+    私 法 结构值SQL（）：文 则
+        归 （（此.列SQL 加 「 #> 」） 加 「$1」）；
+    终
+    私 法 文字值SQL（）：文 则
+        归 （（此.列SQL 加 「 #>> 」） 加 「$1」）；
+    终
+    公 法 存在（）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「(」 加 （此.结构值SQL（） 加 「) IS NOT NULL」）），【此.路径值】）；
+    终
+    公 法 不存在（）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「(」 加 （此.结构值SQL（） 加 「) IS NULL」）），【此.路径值】）；
+    终
+    公 法 等值（值）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「(」 加 （此.结构值SQL（） 加 「) = $2::jsonb」）），【此.路径值，值】）；
+    终
+    公 法 非等值（值）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「(」 加 （此.结构值SQL（） 加 「) <> $2::jsonb」）），【此.路径值，值】）；
+    终
+    公 法 大于值（值：数）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「CAST((」 加 （此.文字值SQL（） 加 「) AS NUMERIC) > $2」）），【此.路径值，值】）；
+    终
+    公 法 至少（值：数）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「CAST((」 加 （此.文字值SQL（） 加 「) AS NUMERIC) >= $2」）），【此.路径值，值】）；
+    终
+    公 法 小于值（值：数）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「CAST((」 加 （此.文字值SQL（） 加 「) AS NUMERIC) < $2」）），【此.路径值，值】）；
+    终
+    公 法 至多（值：数）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「CAST((」 加 （此.文字值SQL（） 加 「) AS NUMERIC) <= $2」）），【此.路径值，值】）；
+    终
+    公 法 文字包含（值：文）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「strpos((」 加 （此.文字值SQL（） 加 「), $2) > 0」）），【此.路径值，值】）；
+    终
+    公 法 列包含（值：列）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（（「(」 加 （此.结构值SQL（） 加 「) @> $2::jsonb」）），【此.路径值，值】）；
+    终
+    公 法 排序值（）：PostgreSQL表达式 则
+        归 PostgreSQL表达式（此.文字值SQL（），【此.路径值】）；
+    终
+终
+
+公 法 言据路径（列名：文，各段：列）：PostgreSQL言据路径 则
+    归 PostgreSQL言据路径（列名，各段）；
+终
+
+公 法 言据顶层键（列名：文，键：文）：PostgreSQL表达式 则
+    若 （（文字.修剪（键） 等于 「」） 或 （长度（键） 大于 512）） 则
+        抛 「YANXIANG_JSON_TOP_KEY：JSONB 顶层键不可为空或超过 512 字符」；
+    终
+    定 列SQL：文 为 言库.PostgreSQL方言（）.引名（列名）；
+    归 PostgreSQL表达式（（列SQL 加 「 ? $1」），【键】）；
+终
+
+公 法 JSONB索引建议（表名：文，列名：文，索引名：文）：文 则
+    定 方言 为 言库.PostgreSQL方言（）；
+    归 （（（（（「CREATE INDEX 」 加 方言.引名（索引名）） 加 「 ON 」） 加 方言.引名（表名）） 加 「 USING GIN (」） 加 （方言.引名（列名） 加 「 jsonb_path_ops)」））；
+终
