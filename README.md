@@ -2,7 +2,7 @@
 
 言库·象城（包名 `言库象城`，仓库 `yanxu-postgres`）是建立在 `言库` 1.x 协议上的生产级 PostgreSQL 驱动。它通过言序 ABI v2 原生扩展直接连接 PostgreSQL，提供参数化查询、预编译语句、事务、连接池、TLS、结构反射、迁移和言据/JSONB 集成。
 
-当前稳定版本为 1.0.0。最低言序版本为 1.2.1，支持 PostgreSQL 14 至 18。
+当前稳定版本为 1.1.0。最低言序版本为 1.2.1，支持 PostgreSQL 14 至 18。
 
 ## 主要能力
 
@@ -25,7 +25,7 @@
 
 ```toml
 [依赖]
-言库象城 = { git = "https://github.com/yanxulang/yanxu-postgres.git", 修订 = "v1.0.0", 版 = "^1.0" }
+言库象城 = { git = "https://github.com/yanxulang/yanxu-postgres.git", 修订 = "v1.1.0", 版 = "^1.1" }
 
 [权限]
 网络 = ["数据库主机:5432"]
