@@ -4,7 +4,7 @@ target = "x86_64-unknown-linux-gnu"
 generator = "1.2.1"
 
 [root_dependencies]
-"言库象城" = "言库象城@1.0.0#a5b4b144f221-6ac9e1a35153480a"
+"言库象城" = "言库象城@1.1.0#a5b4b144f221-2751727a2bf6ba7c"
 
 [root_dev_dependencies]
 
@@ -28,11 +28,11 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库象城@1.0.0#a5b4b144f221-6ac9e1a35153480a"
+id = "言库象城@1.1.0#a5b4b144f221-2751727a2bf6ba7c"
 name = "言库象城"
-version = "1.0.0"
+version = "1.1.0"
 source = "path:.."
-checksum = "6ac9e1a35153480aa0cdb88f3ed7e0a1e7995de7d76c39a919b8834f48b67b48"
+checksum = "2751727a2bf6ba7c631be60f4ad4421c738a8659ea7d895f2c747997c5ffd62d"
 entry = "src/言库象城.yx"
 target = "x86_64-unknown-linux-gnu"
 minimum_yanxu = ">=1.2.1"
