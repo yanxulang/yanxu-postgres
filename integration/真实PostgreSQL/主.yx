@@ -16,14 +16,14 @@
 
 令 TLS模式：文 为 「禁用」；
 
-令 连接选项：典 为 {「连接超时毫秒」：5000}；
+令 连接选项：典<文，任意> 为 {「连接超时毫秒」：5000}；
 
 若 （长度（参数列） 等于 2） 则
     置 TLS模式 为 「验证完整」；
     置 连接选项【「根证书PEM」】 为 参数列【1】；
 终
 
-定 连接配置：典 为 {「地址」：参数列【0】，「TLS」：TLS模式，「应用名」：「yanxu-postgres-integration」，「选项」：连接选项}；
+定 连接配置：典<文，任意> 为 {「地址」：参数列【0】，「TLS」：TLS模式，「应用名」：「yanxu-postgres-integration」，「选项」：连接选项}；
 
 定 数据库 为 象城.打开配置（连接配置）；
 
@@ -55,7 +55,7 @@
 
 定 迁移乙 为 象城.迁移（2，「增加迁移姓名」，「ALTER TABLE yanxu_driver_migration_target ADD COLUMN name TEXT」，「ALTER TABLE yanxu_driver_migration_target DROP COLUMN name」）；
 
-定 各迁移：列 为 【迁移甲，迁移乙】；
+定 各迁移：列<任意> 为 【迁移甲，迁移乙】；
 
 定 迁移器 为 象城.迁移器（数据库，「public」，「yanxu_driver_migrations」，象城.默认迁移锁编号）；
 
@@ -95,7 +95,7 @@
 
 测试.相等（长度（迁移器.已应用（）），0）；
 
-令 失败详情：典 为 {}；
+令 失败详情：典<文，任意> 为 {}；
 
 试 则
     迁移器.升级（【迁移甲，象城.迁移（2，「故意失败」，「ALTER TABLE yanxu_missing_migration_table ADD COLUMN value TEXT」，「」）】）；
@@ -153,7 +153,7 @@
 
 测试.相等（数据库.查询（「SELECT profile FROM yanxu_driver_integration WHERE name = $1」，【「标量」】）.标量（），42）；
 
-令 唯一错误：典 为 {}；
+令 唯一错误：典<文，任意> 为 {}；
 
 试 则
     数据库.执行（「INSERT INTO yanxu_driver_integration(name, profile, tags) VALUES($1, $2, $3)」，【「子衿」，{}，【】】）；
@@ -171,7 +171,7 @@
 
 测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_integration WHERE 」 加 标签条件.SQL），标签条件.参数（））.标量（），1）；
 
-定 结构：典 为 数据库.公共表结构（「yanxu_driver_integration」）；
+定 结构：典<文，任意> 为 数据库.公共表结构（「yanxu_driver_integration」）；
 
 测试.断言（结构【「存在」】，「schema 反射应找到集成表」）；
 
@@ -191,7 +191,7 @@
 
 测试.相等（数据库.查询（「SELECT count(*) AS count FROM yanxu_driver_integration WHERE name IN ($1, $2)」，【「青青」，「回滚项」】）.标量（），1）；
 
-令 超时详情：典 为 {}；
+令 超时详情：典<文，任意> 为 {}；
 
 试 则
     数据库.查询带选项（「SELECT pg_sleep(0.2) AS slept」，【】，言库.执行选项（）.超时（20））；
