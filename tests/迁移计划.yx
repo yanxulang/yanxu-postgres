@@ -12,7 +12,7 @@
 
 测试.相等（迁移甲.校验和，象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY)」，「DROP TABLE users」）.校验和）；
 
-测试.断言（（迁移甲.校验和 不等于 象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY, name TEXT)」，「DROP TABLE users」）.校验和），「迁移 SQL 变化必须改变校验和」）；
+测试.断言（迁移甲.校验和 不等于 象城.迁移（1，「创建用户」，「CREATE TABLE users(id BIGINT PRIMARY KEY, name TEXT)」，「DROP TABLE users」）.校验和，「迁移 SQL 变化必须改变校验和」）；
 
 测试.断言（迁移甲.是否可逆（），「有降级 SQL 的迁移必须可逆」）；
 

@@ -1,15 +1,15 @@
 [包]
 格式 = 2
 名称 = "言库象城"
-版本 = "1.1.0"
-言序 = ">=1.2.1"
+版本 = "2.0.0"
+言序 = ">=2.0.0"
 入口 = "src/言库象城.yx"
 说明 = "言序 PostgreSQL 数据库驱动"
 许可 = "MIT"
 作者 = ["言序社区"]
 
 [依赖]
-言库 = { git = "https://github.com/yanxulang/yanxu-db.git", 修订 = "v1.0.0", 版 = "^1.0" }
+言库 = { git = "https://github.com/yanxulang/yanxu-db.git", 修订 = "v2.0.0", 版 = "^2.0" }
 
 [权限]
 文件 = []
